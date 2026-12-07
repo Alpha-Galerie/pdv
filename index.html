@@ -311,6 +311,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 .fc-resumo b{font-family:'JetBrains Mono',monospace}
 .fc-resumo .tot{border-top:1px dashed var(--line2);margin-top:4px;padding-top:7px;font-weight:800}.fc-resumo .tot b{color:var(--gold);font-size:17px}
 .fc-resumo .sub{color:var(--dim2);font-size:12px;margin-top:4px}
+.moeda{font-family:'JetBrains Mono',monospace;font-size:20px;text-align:right;letter-spacing:.02em}
 </style>
 </head>
 <body>
@@ -444,6 +445,16 @@ function minutos(d){const m=Math.floor((Date.now()-new Date(d).getTime())/60000)
 let toastT;
 function toast(msg,tipo=''){const el=$('toast');el.textContent=msg;el.className='show '+tipo;clearTimeout(toastT);toastT=setTimeout(()=>el.className='',2600);}
 function valido(v){return typeof v==='number'&&isFinite(v)&&v>0;}
+// Campo de dinheiro estilo caixa registradora: digita só números e a
+// vírgula se ajusta sozinha (2-9-5-5-0 → 295,50). Sem vírgula, sem ponto.
+function moedaTexto(n){return r2(n).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function lerMoeda(v){const d=String(v==null?'':v).replace(/\D/g,'');return d===''?null:Number(d)/100;}
+function setMoeda(el,n){if(el)el.value=n==null?'':moedaTexto(n);}
+document.addEventListener('input',e=>{
+  const el=e.target;if(!el||!el.classList||!el.classList.contains('moeda'))return;
+  const d=el.value.replace(/\D/g,'').replace(/^0+(?=\d)/,'').slice(0,9);
+  el.value=d===''?'':moedaTexto(Number(d)/100);
+},true);
 
 // Mesma regra de preço do site: cartão paga o preço de venda (promo,
 // quando menor); Pix/dinheiro paga o preço Pix, quando menor.
@@ -858,12 +869,12 @@ function abrirAvulso(){
     <div class="md-bd">
       <div class="aviso info">Para algo que não está no catálogo. <b>Não mexe no estoque</b> — se for mercadoria, cadastre na retaguarda.</div>
       <div class="fld"><label>Descrição</label><input id="avNome" autofocus /></div>
-      <div class="row"><div class="fld" style="flex:2"><label>Preço (R$)</label><input id="avPreco" type="number" step="0.01" min="0" inputmode="decimal" /></div>
+      <div class="row"><div class="fld" style="flex:2"><label>Preço (R$)</label><input id="avPreco" type="text" inputmode="numeric" autocomplete="off" class="moeda" placeholder="0,00" /></div>
       <div class="fld" style="flex:1"><label>Qtd</label><input id="avQtd" type="number" min="1" value="1" /></div></div>
     </div>
     <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Cancelar</button><button class="b-ok" id="avOk">Lançar ↵</button></div>`);
   const ok=()=>{
-    const nome=ov.querySelector('#avNome').value.trim(),preco=r2(ov.querySelector('#avPreco').value),qtd=Math.max(1,parseInt(ov.querySelector('#avQtd').value)||1);
+    const nome=ov.querySelector('#avNome').value.trim(),preco=r2(lerMoeda(ov.querySelector('#avPreco').value)||0),qtd=Math.max(1,parseInt(ov.querySelector('#avQtd').value)||1);
     if(!nome||preco<=0){toast('Preencha descrição e preço','red');return;}
     const t=ticketAtual();const key='a'+Date.now();
     t.itens.push({key,produto_id:null,variacao_id:null,codigo:'',nome,variacao:'',pv:preco,pc:preco,qtd,avulso:true});
@@ -876,15 +887,16 @@ function abrirDesconto(){
   const ov=modal(hd('Desconto')+`
     <div class="md-bd">
       <div class="fld"><div class="seg" id="dsSeg"><button data-t="valor">R$ valor</button><button data-t="percent">% porcentagem</button></div></div>
-      <div class="fld"><label id="dsLbl">Valor</label><input id="dsVal" type="number" step="0.01" min="0" inputmode="decimal" value="${t.descontoValor||''}" autofocus /></div>
+      <div class="fld"><label id="dsLbl">Valor</label><input id="dsVal" type="text" inputmode="numeric" autocomplete="off" class="moeda" value="${t.descontoValor?(t.descontoTipo==='percent'?t.descontoValor:moedaTexto(t.descontoValor)):''}" autofocus /></div>
       <div class="fld hint" id="dsPrev"></div>
     </div>
     <div class="md-ft"><button class="b-red" id="dsTirar">Tirar desconto</button><button class="b-ok" id="dsOk">Aplicar ↵</button></div>`);
-  const seg=()=>{ov.querySelectorAll('#dsSeg button').forEach(b=>b.classList.toggle('on',b.dataset.t===tipo));ov.querySelector('#dsLbl').textContent=tipo==='percent'?'Porcentagem (%)':'Valor (R$)';prev();};
-  const prev=()=>{const tmp={...t,descontoTipo:tipo,descontoValor:Number(ov.querySelector('#dsVal').value)||0};const x=totais(tmp,'pix');ov.querySelector('#dsPrev').textContent=`Desconto de ${fmt(x.desconto)} → total ${fmt(x.total)}`;};
-  ov.querySelectorAll('#dsSeg button').forEach(b=>b.onclick=()=>{tipo=b.dataset.t;seg();});
+  const seg=()=>{ov.querySelectorAll('#dsSeg button').forEach(b=>b.classList.toggle('on',b.dataset.t===tipo));ov.querySelector('#dsLbl').textContent=tipo==='percent'?'Porcentagem (%)':'Valor (R$)';{const i=ov.querySelector('#dsVal');i.classList.toggle('moeda',tipo!=='percent');i.inputMode=tipo==='percent'?'decimal':'numeric';i.placeholder=tipo==='percent'?'Ex.: 10':'0,00';}prev();};
+  const lerDs=()=>{const v=ov.querySelector('#dsVal').value;return tipo==='percent'?(Number(String(v).replace(',','.'))||0):(lerMoeda(v)||0);};
+  const prev=()=>{const tmp={...t,descontoTipo:tipo,descontoValor:lerDs()};const x=totais(tmp,'pix');ov.querySelector('#dsPrev').textContent=`Desconto de ${fmt(x.desconto)} → total ${fmt(x.total)}`;};
+  ov.querySelectorAll('#dsSeg button').forEach(b=>b.onclick=()=>{if(tipo!==b.dataset.t)ov.querySelector('#dsVal').value='';tipo=b.dataset.t;seg();});
   ov.querySelector('#dsVal').oninput=prev;
-  const ok=()=>{t.descontoTipo=tipo;t.descontoValor=Math.max(0,Number(ov.querySelector('#dsVal').value)||0);salvarTicket(t);ov._fechar();renderTicket();};
+  const ok=()=>{t.descontoTipo=tipo;t.descontoValor=Math.max(0,lerDs());salvarTicket(t);ov._fechar();renderTicket();};
   ov.querySelector('#dsOk').onclick=ok;
   ov.querySelector('#dsTirar').onclick=()=>{t.descontoValor=0;salvarTicket(t);ov._fechar();renderTicket();};
   seg();
@@ -910,7 +922,7 @@ function abrirParcial(){
     <div class="md-bd">
       <div class="big-valor"><div class="l">FALTA PAGAR</div><div class="v" id="ppFalta"></div></div>
       <div class="fld"><div class="seg" id="ppSeg"><button data-f="pix">Pix</button><button data-f="dinheiro">Dinheiro</button><button data-f="debito">Débito</button><button data-f="credito">Crédito</button></div></div>
-      <div class="fld"><label>Valor recebido agora (R$)</label><input id="ppVal" type="number" step="0.01" min="0" inputmode="decimal" autofocus /></div>
+      <div class="fld"><label>Valor recebido agora (R$)</label><input id="ppVal" type="text" inputmode="numeric" autocomplete="off" class="moeda" placeholder="0,00" autofocus /></div>
       <div class="row" style="margin-top:-6px;margin-bottom:10px"><button class="tk-x" id="ppMetade">½ conta</button><button class="tk-x" id="ppTerco">⅓ conta</button></div>
       <div class="pg-list" id="ppLista"></div>
     </div>
@@ -932,12 +944,12 @@ function abrirParcial(){
     });
   };
   ov.querySelectorAll('#ppSeg button').forEach(b=>b.onclick=()=>{forma=b.dataset.f;render();});
-  ov.querySelector('#ppMetade').onclick=()=>{ov.querySelector('#ppVal').value=r2(totais(t,forma).restante/2).toFixed(2);};
-  ov.querySelector('#ppTerco').onclick=()=>{ov.querySelector('#ppVal').value=r2(totais(t,forma).restante/3).toFixed(2);};
+  ov.querySelector('#ppMetade').onclick=()=>{setMoeda(ov.querySelector('#ppVal'),r2(totais(t,forma).restante/2));};
+  ov.querySelector('#ppTerco').onclick=()=>{setMoeda(ov.querySelector('#ppVal'),r2(totais(t,forma).restante/3));};
   const btn=ov.querySelector('#ppOk');
   btn.onclick=async()=>{
     if(btn.disabled)return;
-    const v=r2(ov.querySelector('#ppVal').value);if(v<=0){toast('Informe o valor','red');return;}
+    const v=r2(lerMoeda(ov.querySelector('#ppVal').value)||0);if(v<=0){toast('Informe o valor','red');return;}
     const x=totais(t,forma);
     if(v>=x.restante){toast('Esse valor quita a conta — use o botão de finalizar','red');return;}
     btn.disabled=true;
@@ -977,7 +989,7 @@ function abrirFinalizar(forma){
       <div class="big-valor"><div class="l">${x.pago?'FALTA RECEBER':'TOTAL A RECEBER'}</div><div class="v">${fmt(valor)}</div>
         <div class="s">${x.qtd} ${x.qtd===1?'item':'itens'} · ${S.alvo==='balcao'?'Balcão':esc(t.nome)}${x.desconto?' · desconto '+fmt(x.desconto):''}${x.taxa?' · taxa '+fmt(x.taxa):''}${x.pago?' · já pago '+fmt(x.pago):''}</div></div>
       ${forma==='pix'?(pix?`<div class="qr-wrap"><canvas id="fzQr"></canvas><div style="font-size:12px;color:var(--dim2)">O QR também aparece na tela do cliente</div><div class="cc"><input readonly value="${esc(pix)}" id="fzPix" /><button id="fzCopiar">Copiar</button></div></div>`:'<div class="aviso">Chave Pix da loja não configurada (retaguarda → Config). Confirme o Pix no app do banco.</div>'):''}
-      ${forma==='dinheiro'?`<div class="fld"><label>Valor recebido (R$)</label><input id="fzRec" type="number" step="0.01" min="0" inputmode="decimal" autofocus placeholder="${r2(valor).toFixed(2)}" /></div>
+      ${forma==='dinheiro'?`<div class="fld"><label>Valor recebido (R$)</label><input id="fzRec" type="text" inputmode="numeric" autocomplete="off" class="moeda" autofocus placeholder="${moedaTexto(valor)}" /></div>
         <div class="notas">${[valor,50,100,200].filter((v,i,a)=>v>=valor&&a.indexOf(v)===i).map(v=>`<button data-n="${v}">${fmt(v)}</button>`).join('')}</div>
         <div class="troco ok" id="fzTroco">Sem troco</div>`:''}
       ${ehCartao(forma)?`<div class="aviso info">Passe no <b>${NOMES_FORMA[forma].toUpperCase()}</b> na maquininha e só confirme aqui depois de aprovado. O total da maquininha é conferido no fechamento do caixa.</div>`:''}
@@ -996,13 +1008,13 @@ function abrirFinalizar(forma){
   }else transmitirCliente({forma,valor});
   if(forma==='dinheiro'){
     const rec=ov.querySelector('#fzRec'),tr=ov.querySelector('#fzTroco');
-    const calc=()=>{const v=Number(rec.value)||0;if(!rec.value){tr.className='troco ok';tr.textContent='Sem troco';return;}const d=r2(v-valor);tr.className='troco '+(d>=0?'ok':'falta');tr.textContent=d>=0?'TROCO: '+fmt(d):'Faltam '+fmt(-d);};
-    rec.oninput=calc;ov.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{rec.value=Number(b.dataset.n).toFixed(2);calc();});
+    const calc=()=>{const v=lerMoeda(rec.value)||0;if(!rec.value){tr.className='troco ok';tr.textContent='Sem troco';return;}const d=r2(v-valor);tr.className='troco '+(d>=0?'ok':'falta');tr.textContent=d>=0?'TROCO: '+fmt(d):'Faltam '+fmt(-d);};
+    rec.oninput=calc;ov.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{setMoeda(rec,Number(b.dataset.n));calc();});
   }
   const btn=ov.querySelector('#fzOk');
   async function confirmar(){
     if(btn.disabled)return;
-    if(forma==='dinheiro'){const v=Number(ov.querySelector('#fzRec').value);if(ov.querySelector('#fzRec').value&&v<valor){toast('Valor recebido menor que o total','red');return;}}
+    if(forma==='dinheiro'){const v=lerMoeda(ov.querySelector('#fzRec').value);if(v!==null&&v<valor){toast('Valor recebido menor que o total','red');return;}}
     btn.disabled=true;btn.textContent='Gravando…';
     const nome=ov.querySelector('#fzNome').value.trim(),whats=ov.querySelector('#fzWhats').value.trim();
     let res=await finalizarVenda(t,forma,nome,whats,null);
@@ -1012,7 +1024,7 @@ function abrirFinalizar(forma){
     }
     if(!res.ok){btn.disabled=false;btn.textContent='✓ Tentar de novo';const e=ov.querySelector('#fzErro');e.classList.remove('hidden');e.textContent=res.erro;return;}
     ov.remove();
-    if(forma==='dinheiro'){const v=Number(ov.querySelector('#fzRec').value)||0;if(v>valor)toast('Venda registrada · TROCO '+fmt(v-valor),'green');else toast('✓ Venda registrada · '+fmt(valor),'green');}
+    if(forma==='dinheiro'){const v=lerMoeda(ov.querySelector('#fzRec').value)||0;if(v>valor)toast('Venda registrada · TROCO '+fmt(v-valor),'green');else toast('✓ Venda registrada · '+fmt(valor),'green');}
     else toast('✓ Venda registrada · '+fmt(valor)+' · '+NOMES_FORMA[forma],'green');
     if(res.negativos&&res.negativos.length)setTimeout(()=>alert('Atenção: estes produtos ficaram com estoque NEGATIVO no sistema — a contagem está errada, confira na prateleira:\n\n'+res.negativos.map(n=>'• '+n.nome+' ('+n.estoque+')').join('\n')),300);
   }
@@ -1171,14 +1183,14 @@ function telaOperador(){
 }
 function telaAbrirCaixa(){
   const el=telaCaixa(`<h2>Abrir o caixa</h2><p>Conte o dinheiro que já está na gaveta (fundo de troco), digite abaixo e toque no seu nome.</p>
-    <div class="fld" style="max-width:280px;margin:0 auto 20px"><label>Fundo de troco (R$)</label><input id="tcFundo" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0,00" style="font-size:24px;text-align:center"/></div>
+    <div class="fld" style="max-width:280px;margin:0 auto 20px"><label>Fundo de troco (R$)</label><input id="tcFundo" type="text" inputmode="numeric" autocomplete="off" class="moeda" placeholder="0,00" style="font-size:24px;text-align:center"/></div>
     ${opGrid()}`);
   el.querySelectorAll('[data-op]').forEach(b=>b.onclick=async()=>{
-    const fundo=el.querySelector('#tcFundo').value;
-    if(fundo===''){toast('Informe o fundo de troco (0 se a gaveta estiver vazia)','red');el.querySelector('#tcFundo').focus();return;}
+    const fundo=lerMoeda(el.querySelector('#tcFundo').value);
+    if(fundo===null){toast('Informe o fundo de troco (0 se a gaveta estiver vazia)','red');el.querySelector('#tcFundo').focus();return;}
     const o=S.operadores.find(x=>x.id===b.dataset.op);
     const pin=await pedirPin(o.nome,'Abrir o caixa com '+fmt(fundo)+' de troco');if(!pin)return;
-    const {error}=await sb.rpc('pdv_caixa_abrir',{p_operador:o.id,p_pin:pin,p_fundo:Number(fundo)});
+    const {error}=await sb.rpc('pdv_caixa_abrir',{p_operador:o.id,p_pin:pin,p_fundo:fundo});
     if(error){toast(msgErro(error),'red');return;}
     S.operador={id:o.id,nome:o.nome,nivel:o.nivel};
     fecharTelaCaixa();await verificarCaixa();toast('Caixa aberto. Boas vendas!','green');
@@ -1218,11 +1230,11 @@ function movimentoCaixa(tipo){
   if(!podeVender())return;
   const ov=modal(hd(tipo==='sangria'?'Sangria':'Suprimento')+`<div class="md-bd">
       <div class="aviso info">${tipo==='sangria'?'Dinheiro que SAI da gaveta (depósito, pagamento de fornecedor…). Precisa do PIN de um gerente e fica no relatório.':'Dinheiro que ENTRA na gaveta para troco.'}</div>
-      <div class="fld"><label>Valor (R$)</label><input id="mvVal" type="number" step="0.01" min="0" inputmode="decimal" autofocus/></div>
+      <div class="fld"><label>Valor (R$)</label><input id="mvVal" type="text" inputmode="numeric" autocomplete="off" class="moeda" placeholder="0,00" autofocus/></div>
       <div class="fld"><label>Motivo</label><input id="mvMot" placeholder="${tipo==='sangria'?'Ex.: depósito no banco':'Ex.: troco do cofre'}"/></div></div>
     <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Cancelar</button><button class="b-ok" id="mvOk">Registrar</button></div>`);
   ov.querySelector('#mvOk').onclick=async()=>{
-    const v=r2(ov.querySelector('#mvVal').value),mot=ov.querySelector('#mvMot').value.trim();
+    const v=r2(lerMoeda(ov.querySelector('#mvVal').value)||0),mot=ov.querySelector('#mvMot').value.trim();
     if(v<=0){toast('Informe o valor','red');return;}
     if(tipo==='sangria'&&!mot){toast('Diga o motivo da sangria','red');return;}
     let pin=null;
@@ -1244,7 +1256,7 @@ async function fecharCaixa(){
   const abertas=Object.keys(S.comandas).length;
   let fase='normal';
   const esperado={dinheiro:pv.gerente?Number(pv.dinheiro):null,pix:Number(pv.pix),debito:Number(pv.debito),credito:Number(pv.credito)};
-  const campo=(id,k,rot)=>`<div class="fld fc-fld"><label>${rot}</label><input id="${id}" data-k="${k}" type="number" step="0.01" min="0" inputmode="decimal"/>
+  const campo=(id,k,rot)=>`<div class="fld fc-fld"><label>${rot}</label><input id="${id}" data-k="${k}" type="text" inputmode="numeric" autocomplete="off" class="moeda" placeholder="0,00"/>
       <div class="fc-sis"><span>${esperado[k]===null?'Conte a gaveta e digite o total':'Sistema: <b>'+fmt(esperado[k])+'</b>'}</span><span class="fc-dif" id="${id}Dif"></span></div></div>`;
   const ov=modal(hd('Fechar o caixa')+`<div class="md-bd">
       ${pv.gerente?`<div class="fc-resumo">
@@ -1265,13 +1277,13 @@ async function fecharCaixa(){
         <div class="fld"><label>Justificativa</label><input id="fcJus" placeholder="Ex.: troco dado errado numa venda"/></div></div>
       <div class="aviso hidden" id="fcMsg"></div></div>
     <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar</button><button class="b-ok" id="fcOk">Conferir e fechar</button></div>`,{lg:true});
-  const val=id=>{const v=ov.querySelector(id).value;return v===''?null:Number(v);};
+  const val=id=>lerMoeda(ov.querySelector(id).value);
   const difs=()=>{
     let n=0;
     ov.querySelectorAll('.fc-fld input').forEach(inp=>{
       const k=inp.dataset.k,e=esperado[k],el=ov.querySelector('#'+inp.id+'Dif');
       if(e===null||inp.value===''){el.textContent='';el.className='fc-dif';return;}
-      const d=r2(Number(inp.value)-e);
+      const d=r2((lerMoeda(inp.value)||0)-e);
       if(Math.abs(d)<0.005){el.textContent='✓ confere';el.className='fc-dif ok';}
       else{n++;el.textContent=d<0?'faltam '+fmt(-d):'sobram '+fmt(d);el.className='fc-dif '+(d<0?'falta':'sobra');}
     });
