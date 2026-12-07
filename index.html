@@ -303,6 +303,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
   .grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
   #toast{bottom:84px}
 }
+.fc-sis{font-size:12px;color:var(--dim2);margin-top:5px;display:flex;justify-content:space-between;gap:8px}
+.fc-sis b{color:var(--text);font-family:'JetBrains Mono',monospace}
+.fc-dif{font-weight:800}.fc-dif.ok{color:var(--green)}.fc-dif.falta{color:var(--red)}.fc-dif.sobra{color:var(--orange)}
+.fc-resumo{background:var(--bg3);border:1px solid var(--line2);border-radius:10px;padding:12px 14px;margin-bottom:14px;font-size:14px}
+.fc-resumo div{display:flex;justify-content:space-between;padding:3px 0}
+.fc-resumo b{font-family:'JetBrains Mono',monospace}
+.fc-resumo .tot{border-top:1px dashed var(--line2);margin-top:4px;padding-top:7px;font-weight:800}.fc-resumo .tot b{color:var(--gold);font-size:17px}
+.fc-resumo .sub{color:var(--dim2);font-size:12px;margin-top:4px}
 </style>
 </head>
 <body>
@@ -1224,37 +1232,68 @@ function movimentoCaixa(tipo){
     ov._fechar();toast((tipo==='sangria'?'Sangria':'Suprimento')+' de '+fmt(v)+' registrado','green');
   };
 }
-function fecharCaixa(){
+// Fechamento: o sistema mostra quanto entrou em cada forma e o campo é
+// para CONFERIR (como no Tray). Se não bate, quase sempre é venda que
+// ficou sem lançar — dá para lançar antes de fechar. O dinheiro esperado
+// só aparece para gerente; o operador conta a gaveta às cegas.
+async function fecharCaixa(){
   if(!podeVender())return;
+  const pin=await pedirPin(S.operador.nome,'Seu PIN para fechar o caixa');if(!pin)return;
+  const {data:pv,error:ePv}=await sb.rpc('pdv_caixa_previa',{p_operador:S.operador.id,p_pin:pin});
+  if(ePv){toast(msgErro(ePv),'red');return;}
   const abertas=Object.keys(S.comandas).length;
   let fase='normal';
+  const esperado={dinheiro:pv.gerente?Number(pv.dinheiro):null,pix:Number(pv.pix),debito:Number(pv.debito),credito:Number(pv.credito)};
+  const campo=(id,k,rot)=>`<div class="fld fc-fld"><label>${rot}</label><input id="${id}" data-k="${k}" type="number" step="0.01" min="0" inputmode="decimal"/>
+      <div class="fc-sis"><span>${esperado[k]===null?'Conte a gaveta e digite o total':'Sistema: <b>'+fmt(esperado[k])+'</b>'}</span><span class="fc-dif" id="${id}Dif"></span></div></div>`;
   const ov=modal(hd('Fechar o caixa')+`<div class="md-bd">
-      <div class="aviso info">Digite o que você <b>tem de fato</b>: conte a gaveta e tire o relatório da maquininha. O sistema confere sozinho e não mostra o valor esperado.</div>
+      ${pv.gerente?`<div class="fc-resumo">
+        <div><span>Abertura (troco)</span><b>${fmt(pv.fundo)}</b></div>
+        <div><span>+ Vendas em dinheiro</span><b>${fmt(pv.vendas_dinheiro)}</b></div>
+        ${Number(pv.suprimentos)?`<div><span>+ Suprimentos</span><b>${fmt(pv.suprimentos)}</b></div>`:''}
+        ${Number(pv.sangrias)?`<div><span>− Sangrias</span><b>${fmt(pv.sangrias)}</b></div>`:''}
+        <div class="tot"><span>= Deve ter na gaveta</span><b>${fmt(pv.dinheiro)}</b></div>
+        <div class="sub"><span>Pix ${fmt(pv.pix)} · Débito ${fmt(pv.debito)} · Crédito ${fmt(pv.credito)}</span><b>Vendido ${fmt(Number(pv.vendas_dinheiro)+Number(pv.pix)+Number(pv.debito)+Number(pv.credito))}</b></div>
+      </div>`:''}
+      <div class="aviso info">Digite o que você <b>conferiu de fato</b>: a gaveta contada, o relatório da maquininha e o extrato do Pix. Se algum valor não bater, provavelmente ficou uma venda sem lançar: toque em <b>Voltar</b>, lance a venda e feche de novo.</div>
       ${abertas?`<div class="aviso">${abertas} comanda(s) continuam abertas e passam para o próximo caixa. O que já foi pago nelas conta neste.</div>`:''}
-      <div class="fld"><label>💵 Dinheiro na gaveta (com o troco)</label><input id="fcDin" type="number" step="0.01" min="0" inputmode="decimal" autofocus/></div>
-      <div class="row"><div class="fld" style="flex:1"><label>Débito · maquininha</label><input id="fcDeb" type="number" step="0.01" min="0" inputmode="decimal"/></div>
-      <div class="fld" style="flex:1"><label>Crédito · maquininha</label><input id="fcCre" type="number" step="0.01" min="0" inputmode="decimal"/></div></div>
-      <div class="fld"><label>Pix recebido · extrato do banco</label><input id="fcPix" type="number" step="0.01" min="0" inputmode="decimal"/>
-        <div class="hint">Em branco = não conferido (fica marcado no relatório). Se não vendeu nada numa forma, digite 0.</div></div>
-      <div id="fcGer" class="hidden"><div class="aviso">Os valores continuam sem bater. Para fechar assim: explique o motivo e chame o gerente para autorizar.</div>
+      ${campo('fcDin','dinheiro','💵 Dinheiro na gaveta (com o troco)')}
+      <div class="row">${campo('fcDeb','debito','▣ Débito · maquininha')}${campo('fcCre','credito','▣ Crédito · maquininha')}</div>
+      ${campo('fcPix','pix','◆ Pix · extrato do banco')}
+      <div class="hint" style="font-size:11px;color:var(--dim);margin:-6px 0 12px">Em branco = não conferido (fica marcado no relatório).</div>
+      <div id="fcGer" class="hidden"><div class="aviso">Ainda não bate. Para fechar assim, explique o motivo; o gerente autoriza com o PIN.</div>
         <div class="fld"><label>Justificativa</label><input id="fcJus" placeholder="Ex.: troco dado errado numa venda"/></div></div>
       <div class="aviso hidden" id="fcMsg"></div></div>
-    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar</button><button class="b-ok" id="fcOk">Conferir e fechar</button></div>`);
+    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar</button><button class="b-ok" id="fcOk">Conferir e fechar</button></div>`,{lg:true});
   const val=id=>{const v=ov.querySelector(id).value;return v===''?null:Number(v);};
+  const difs=()=>{
+    let n=0;
+    ov.querySelectorAll('.fc-fld input').forEach(inp=>{
+      const k=inp.dataset.k,e=esperado[k],el=ov.querySelector('#'+inp.id+'Dif');
+      if(e===null||inp.value===''){el.textContent='';el.className='fc-dif';return;}
+      const d=r2(Number(inp.value)-e);
+      if(Math.abs(d)<0.005){el.textContent='✓ confere';el.className='fc-dif ok';}
+      else{n++;el.textContent=d<0?'faltam '+fmt(-d):'sobram '+fmt(d);el.className='fc-dif '+(d<0?'falta':'sobra');}
+    });
+    return n;
+  };
+  ov.querySelectorAll('.fc-fld input').forEach(i=>i.addEventListener('input',difs));
   const b=ov.querySelector('#fcOk');
   b.onclick=async()=>{
     const contado={dinheiro:val('#fcDin'),pix:val('#fcPix'),debito:val('#fcDeb'),credito:val('#fcCre')};
     if(contado.dinheiro===null){toast('Conte o dinheiro da gaveta (0 se estiver vazia)','red');return;}
+    if(fase==='normal'&&difs()&&!confirm('Tem valor que não bate com o sistema. Faltou lançar alguma venda?\n\nOK = fechar assim mesmo · Cancelar = voltar e conferir'))return;
     let jus=null,pinG=null;
-    if(fase==='gerente'){jus=ov.querySelector('#fcJus').value.trim();if(!jus){toast('Escreva a justificativa','red');return;}}
-    const pin=await pedirPin(S.operador.nome,'Seu PIN para conferir o caixa');if(!pin)return;
-    if(fase==='gerente'){pinG=await pedirPin('PIN do gerente','Autorizar o fechamento com diferença');if(!pinG)return;}
+    if(fase==='gerente'){
+      jus=ov.querySelector('#fcJus').value.trim();if(!jus){toast('Escreva a justificativa','red');return;}
+      pinG=await pedirPin('PIN do gerente','Autorizar o fechamento com diferença');if(!pinG)return;
+    }
     b.disabled=true;b.textContent='Conferindo…';
     const {data,error}=await sb.rpc('pdv_caixa_fechar',{p_operador:S.operador.id,p_pin:pin,p_contado:contado,p_justificativa:jus,p_pin_gerente:pinG});
     b.disabled=false;b.textContent=fase==='gerente'?'Fechar com diferença':'Conferir e fechar';
     if(error){toast(msgErro(error),'red');return;}
     const m=ov.querySelector('#fcMsg');
-    if(data.status==='recontar'){m.classList.remove('hidden');m.textContent='Não bateu. Conte a gaveta de novo e confira o relatório da maquininha e o extrato do Pix, depois toque em conferir outra vez.';return;}
+    if(data.status==='recontar'){m.classList.remove('hidden');m.textContent='Não bateu. Confira a gaveta, a maquininha e o Pix — ou lance a venda que faltou — e toque em conferir de novo.';return;}
     if(data.status==='precisa_gerente'){fase='gerente';ov.querySelector('#fcGer').classList.remove('hidden');m.classList.add('hidden');b.textContent='Fechar com diferença';return;}
     ov._fechar();S.caixa=null;S.operador=null;renderCaixaInfo();
     mostrarRelatorio(data.resumo,()=>verificarCaixa());
@@ -1263,7 +1302,7 @@ function fecharCaixa(){
 const ROT_ALERTA={item_removido:'Itens tirados da conta',qtd_reduzida:'Quantidades reduzidas',balcao_limpo:'Carrinho do balcão limpo com itens',
   comanda_cancelada:'Comandas canceladas',pagamento_estornado:'Pagamentos estornados',desconto:'Descontos dados',pin_incorreto:'PIN digitado errado',
   pin_gerente_incorreto:'PIN de gerente errado',conferencia_divergente:'Conferências que não bateram',venda_estoque_zerado:'Vendas acima do estoque do sistema',
-  item_avulso:'Itens avulsos (fora do catálogo)'};
+  item_avulso:'Itens avulsos (fora do catálogo)',correcao_manual:'Correções manuais no fechamento'};
 const ROT_FORMA={dinheiro:'💵 Dinheiro',pix:'◆ Pix',debito:'▣ Débito',credito:'▣ Crédito'};
 function htmlRelatorio(r){
   const c=r.caixa,v=r.vendas,f=r.formas,cf=r.conferencia||{},mv=r.movimentos;
