@@ -378,7 +378,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 <div id="impressao"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+<!-- Gerador de QR (qrcode-generator 1.4.4, MIT) servido pelo próprio PDV: a cobrança no Pix não depende de site de terceiros. -->
+<script src="qrcode.js"></script>
 <script>
 'use strict';
 // =====================================================================
@@ -965,6 +966,19 @@ function abrirParcial(){
 
 // ── PIX (BR Code) ──
 function asciiPix(t,lim){const s=String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9 .\-]/g,'').replace(/\s+/g,' ').trim().toUpperCase();return lim?s.slice(0,lim):s;}
+// Desenha o QR do Pix num <canvas>. Fundo branco e margem: o app do banco
+// lê melhor. Devolve false se o gerador não carregou (aí o operador usa o
+// copia e cola).
+function desenharQR(canvas,texto,tam){
+  if(!canvas||typeof window.qrcode!=='function'||!texto)return false;
+  const q=window.qrcode(0,'M');q.addData(texto);q.make();
+  const n=q.getModuleCount(),margem=3,cel=Math.max(2,Math.floor(tam/(n+margem*2))),lado=cel*(n+margem*2);
+  canvas.width=lado;canvas.height=lado;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,lado,lado);ctx.fillStyle='#000';
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(q.isDark(r,c))ctx.fillRect((c+margem)*cel,(r+margem)*cel,cel,cel);
+  return true;
+}
 function campo(id,v){v=String(v);return id+String(v.length).padStart(2,'0')+v;}
 function crc16(s){let c=0xFFFF;for(let i=0;i<s.length;i++){c^=(s.charCodeAt(i)&0xFF)<<8;for(let b=0;b<8;b++){c=(c&0x8000)?((c<<1)^0x1021):(c<<1);c&=0xFFFF;}}return c.toString(16).toUpperCase().padStart(4,'0');}
 function pixCopiaECola(valor,txid){
@@ -1002,7 +1016,7 @@ function abrirFinalizar(forma){
     <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar (Esc)</button><button class="b-ok ${forma==='pix'?'pix':ehCartao(forma)?'car':'din'}" id="fzOk" ${forma!=='dinheiro'?'autofocus':''}>✓ Confirmar venda ↵</button></div>`,
     {onClose:()=>transmitirCliente()});
   if(forma==='pix'&&pix){
-    if(window.QRCode)QRCode.toCanvas(ov.querySelector('#fzQr'),pix,{width:210,margin:1});
+    if(!desenharQR(ov.querySelector('#fzQr'),pix,240))ov.querySelector('#fzQr').replaceWith(Object.assign(document.createElement('div'),{className:'aviso',textContent:'Não consegui desenhar o QR. Use o botão Copiar e mande o código pelo WhatsApp.'}));
     ov.querySelector('#fzCopiar').onclick=()=>{navigator.clipboard.writeText(pix);toast('Copia e cola copiado','green');};
     transmitirCliente({pix,valor});
   }else transmitirCliente({forma,valor});
@@ -1114,7 +1128,7 @@ function iniciarTelaCliente(){
           ${e.cartao!==e.total?`<div class="cl-cartao">no cartão: <b>${fmt(e.cartao)}</b></div>`:''}
           <div class="cl-det" style="margin-top:16px">${e.itens.length?`Produtos ${fmt(e.sub)}`:''}${e.taxa?`<br>Taxa de serviço ${e.taxaP}% ${fmt(e.taxa)}`:''}${e.desconto?`<br>Desconto −${fmt(e.desconto)}`:''}${e.pago?`<br>Já pago −${fmt(e.pago)}`:''}</div>`}
       </div>`;
-    if(e.extra&&e.extra.pix&&window.QRCode)QRCode.toCanvas($('clQr'),e.extra.pix,{width:260,margin:1});
+    if(e.extra&&e.extra.pix)desenharQR($('clQr'),e.extra.pix,300);
   };
   render(lsGet(LS.cliente,null));
   if(canal)canal.onmessage=m=>render(m.data);
