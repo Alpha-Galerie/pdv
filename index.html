@@ -997,12 +997,11 @@ function abrirFinalizar(forma){
   const x=totais(t,forma);
   if(!t.numeroPendente)t.numeroPendente='PDV'+Date.now().toString().slice(-10);
   const valor=x.restante;
-  const pix=forma==='pix'?pixCopiaECola(valor,t.numeroPendente):'';
   const ov=modal(hd(`Finalizar no ${NOMES_FORMA[forma]}`)+`
     <div class="md-bd">
       <div class="big-valor"><div class="l">${x.pago?'FALTA RECEBER':'TOTAL A RECEBER'}</div><div class="v">${fmt(valor)}</div>
         <div class="s">${x.qtd} ${x.qtd===1?'item':'itens'} · ${S.alvo==='balcao'?'Balcão':esc(t.nome)}${x.desconto?' · desconto '+fmt(x.desconto):''}${x.taxa?' · taxa '+fmt(x.taxa):''}${x.pago?' · já pago '+fmt(x.pago):''}</div></div>
-      ${forma==='pix'?(pix?`<div class="qr-wrap"><canvas id="fzQr"></canvas><div style="font-size:12px;color:var(--dim2)">O QR também aparece na tela do cliente</div><div class="cc"><input readonly value="${esc(pix)}" id="fzPix" /><button id="fzCopiar">Copiar</button></div></div>`:'<div class="aviso">Chave Pix da loja não configurada (retaguarda → Config). Confirme o Pix no app do banco.</div>'):''}
+      ${forma==='pix'?`<div class="qr-wrap" id="fzPixBox"><div class="spin"></div><div style="font-size:13px;color:var(--dim2)">Gerando o Pix no Mercado Pago…</div></div>`:''}
       ${forma==='dinheiro'?`<div class="fld"><label>Valor recebido (R$)</label><input id="fzRec" type="text" inputmode="numeric" autocomplete="off" class="moeda" autofocus placeholder="${moedaTexto(valor)}" /></div>
         <div class="notas">${[valor,50,100,200].filter((v,i,a)=>v>=valor&&a.indexOf(v)===i).map(v=>`<button data-n="${v}">${fmt(v)}</button>`).join('')}</div>
         <div class="troco ok" id="fzTroco">Sem troco</div>`:''}
@@ -1014,11 +1013,42 @@ function abrirFinalizar(forma){
       <div class="aviso hidden" id="fzErro"></div>
     </div>
     <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar (Esc)</button><button class="b-ok ${forma==='pix'?'pix':ehCartao(forma)?'car':'din'}" id="fzOk" ${forma!=='dinheiro'?'autofocus':''}>✓ Confirmar venda ↵</button></div>`,
-    {onClose:()=>transmitirCliente()});
-  if(forma==='pix'&&pix){
-    if(!desenharQR(ov.querySelector('#fzQr'),pix,240))ov.querySelector('#fzQr').replaceWith(Object.assign(document.createElement('div'),{className:'aviso',textContent:'Não consegui desenhar o QR. Use o botão Copiar e mande o código pelo WhatsApp.'}));
-    ov.querySelector('#fzCopiar').onclick=()=>{navigator.clipboard.writeText(pix);toast('Copia e cola copiado','green');};
-    transmitirCliente({pix,valor});
+    {onClose:()=>{pixVivo=false;clearTimeout(pixTimer);transmitirCliente();}});
+  // Pix: a cobrança é criada no Mercado Pago (função pdv-pix). O QR cai
+  // sempre na conta da loja, já com o valor, e o PDV acompanha o pagamento:
+  // quando o Mercado Pago aprova, a venda é confirmada sozinha.
+  let pixPago=false,pixId=null,pixTimer=null,pixVivo=true;
+  if(forma==='pix'){
+    (async()=>{
+      const box=ov.querySelector('#fzPixBox');
+      const {data,error}=await sb.functions.invoke('pdv-pix',{body:{acao:'criar',valor,referencia:t.numeroPendente}});
+      if(!pixVivo)return;
+      if(error||!data||!data.qr){
+        let m=(data&&data.erro)||(error&&error.message)||'erro desconhecido';
+        try{const j=error&&error.context&&await error.context.json();if(j&&j.erro)m=j.erro;}catch(e){}
+        box.innerHTML=`<div class="aviso">Não consegui gerar o Pix pelo Mercado Pago (${esc(m)}).<br>Mostre ao cliente o QR do app do Mercado Pago e confirme aqui depois de ver o dinheiro na conta.</div>`;
+        return;
+      }
+      pixId=data.id;
+      box.innerHTML=`<canvas id="fzQr"></canvas><div id="fzPixSt" style="font-size:13px;color:var(--dim2)">⏳ Aguardando o pagamento… (o QR também aparece na tela do cliente)</div>
+        <div class="cc"><input readonly value="${esc(data.qr)}" id="fzPix" /><button id="fzCopiar">Copiar</button></div>`;
+      if(!desenharQR(box.querySelector('#fzQr'),data.qr,240))box.querySelector('#fzQr').replaceWith(Object.assign(document.createElement('div'),{className:'aviso',textContent:'Não consegui desenhar o QR. Use o botão Copiar e mande o código pelo WhatsApp.'}));
+      box.querySelector('#fzCopiar').onclick=()=>{navigator.clipboard.writeText(data.qr);toast('Copia e cola copiado','green');};
+      transmitirCliente({pix:data.qr,valor});
+      const consultar=async()=>{
+        if(!pixVivo||pixPago)return;
+        const st=await sb.functions.invoke('pdv-pix',{body:{acao:'status',id:pixId}});
+        if(!pixVivo)return;
+        if(st.data&&st.data.status==='approved'){
+          pixPago=true;
+          const el=box.querySelector('#fzPixSt');el.style.color='var(--green)';el.style.fontWeight='800';el.textContent='✓ Pix recebido pelo Mercado Pago! Registrando a venda…';
+          confirmar();return;
+        }
+        if(st.data&&['rejected','cancelled'].includes(st.data.status)){box.querySelector('#fzPixSt').textContent='O Pix foi cancelado ou expirou. Feche e gere de novo.';return;}
+        pixTimer=setTimeout(consultar,3000);
+      };
+      pixTimer=setTimeout(consultar,3000);
+    })();
   }else transmitirCliente({forma,valor});
   if(forma==='dinheiro'){
     const rec=ov.querySelector('#fzRec'),tr=ov.querySelector('#fzTroco');
@@ -1029,6 +1059,8 @@ function abrirFinalizar(forma){
   async function confirmar(){
     if(btn.disabled)return;
     if(forma==='dinheiro'){const v=lerMoeda(ov.querySelector('#fzRec').value);if(v!==null&&v<valor){toast('Valor recebido menor que o total','red');return;}}
+    if(forma==='pix'&&!pixPago&&!confirm('O Mercado Pago ainda NÃO confirmou este Pix.\n\nSó confirme se você viu o dinheiro na conta (ex.: o cliente pagou pelo QR do app).'))return;
+    t._pixObs=forma!=='pix'?null:pixPago?'Pix Mercado Pago '+pixId+' aprovado':'Pix confirmado manualmente pelo operador'+(pixId?' (cobrança MP '+pixId+' sem confirmação)':'');
     btn.disabled=true;btn.textContent='Gravando…';
     const nome=ov.querySelector('#fzNome').value.trim(),whats=ov.querySelector('#fzWhats').value.trim();
     let res=await finalizarVenda(t,forma,nome,whats,null);
@@ -1037,7 +1069,7 @@ function abrirFinalizar(forma){
       if(pin)res=await finalizarVenda(t,forma,nome,whats,pin);
     }
     if(!res.ok){btn.disabled=false;btn.textContent='✓ Tentar de novo';const e=ov.querySelector('#fzErro');e.classList.remove('hidden');e.textContent=res.erro;return;}
-    ov.remove();
+    pixVivo=false;clearTimeout(pixTimer);ov.remove();
     if(forma==='dinheiro'){const v=lerMoeda(ov.querySelector('#fzRec').value)||0;if(v>valor)toast('Venda registrada · TROCO '+fmt(v-valor),'green');else toast('✓ Venda registrada · '+fmt(valor),'green');}
     else toast('✓ Venda registrada · '+fmt(valor)+' · '+NOMES_FORMA[forma],'green');
     if(res.negativos&&res.negativos.length)setTimeout(()=>alert('Atenção: estes produtos ficaram com estoque NEGATIVO no sistema — a contagem está errada, confira na prateleira:\n\n'+res.negativos.map(n=>'• '+n.nome+' ('+n.estoque+')').join('\n')),300);
@@ -1052,6 +1084,7 @@ async function finalizarVenda(t,forma,nome,whats,pinGerente){
   if(x.desconto)partes.push('Desconto: '+fmt(x.desconto));
   if(t.pagamentos.length)partes.push('Pagamentos parciais: '+t.pagamentos.map(p=>(NOMES_FORMA[p.forma]||p.forma)+' '+fmt(p.valor)).join(' + '));
   const avulsos=t.itens.filter(i=>i.avulso);if(avulsos.length)partes.push('Avulsos: '+avulsos.map(i=>i.nome).join(', '));
+  if(t._pixObs)partes.push(t._pixObs);
   partes.push('Operador: '+S.operador.nome);
   const payload={
     numero:t.numeroPendente, caixa_id:S.caixa.id, operador_id:S.operador.id, comanda_id:ehBalcao?null:t.id,
