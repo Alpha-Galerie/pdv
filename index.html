@@ -468,13 +468,15 @@ function precosDe(p,v){
 }
 
 // ── TICKETS (balcão e comandas) ──
-function novoTicket(nome,taxa){return{id:null,nome,itens:[],pagamentos:[],descontoTipo:'valor',descontoValor:0,taxa:taxa||0,whats:'',aberta_em:new Date().toISOString(),aberta_por:'',numeroPendente:null};}
+function novoTicket(nome,taxa){return{id:null,nome,itens:[],pagamentos:[],descontoTipo:'valor',descontoValor:0,taxa:taxa||0,taxaTipo:'percent',whats:'',aberta_em:new Date().toISOString(),aberta_por:'',numeroPendente:null};}
+// "10%" ou "R$ 5,00": a taxa pode ser porcentagem ou valor fixo (acréscimo).
+function taxaRot(t){return t.taxaTipo==='valor'?'':(Number(t.taxa)||0)+'%';}
 function ticketAtual(){return S.alvo==='balcao'?S.balcao:S.comandas[S.alvo];}
 
 function totais(t,forma){
   const campo=(forma==='cartao'||forma==='debito'||forma==='credito')?'pc':'pv';
   const sub=r2(t.itens.reduce((s,i)=>s+i[campo]*i.qtd,0));
-  const taxa=r2(sub*(Number(t.taxa)||0)/100);
+  const taxa=t.taxaTipo==='valor'?r2(Math.max(0,Number(t.taxa)||0)):r2(sub*(Number(t.taxa)||0)/100);
   const base=r2(sub+taxa);
   const dv=Math.max(0,Number(t.descontoValor)||0);
   const desconto=Math.min(base,r2(t.descontoTipo==='percent'?base*dv/100:dv));
@@ -573,10 +575,10 @@ function setOnline(v){S.online=v;const d=$('syncDot');if(d){d.classList.toggle('
 // Comandas ficam na tabela pdv_comandas: abrem em qualquer computador e
 // não somem se o navegador for limpo.
 function comandaDoBanco(r){
-  return{id:r.id,nome:r.nome,itens:r.itens||[],pagamentos:r.pagamentos||[],descontoTipo:r.desconto_tipo||'valor',descontoValor:Number(r.desconto_valor)||0,taxa:Number(r.taxa_percent)||0,whats:r.cliente_whatsapp||'',aberta_em:r.aberta_em,aberta_por:r.aberta_por||'',atualizado_em:r.atualizado_em,numeroPendente:null};
+  return{id:r.id,nome:r.nome,itens:r.itens||[],pagamentos:r.pagamentos||[],descontoTipo:r.desconto_tipo||'valor',descontoValor:Number(r.desconto_valor)||0,taxa:Number(r.taxa_percent)||0,taxaTipo:r.taxa_tipo==='valor'?'valor':'percent',whats:r.cliente_whatsapp||'',aberta_em:r.aberta_em,aberta_por:r.aberta_por||'',atualizado_em:r.atualizado_em,numeroPendente:null};
 }
 function comandaParaBanco(t){
-  return{id:t.id,nome:t.nome,itens:t.itens,pagamentos:t.pagamentos,desconto_tipo:t.descontoTipo,desconto_valor:t.descontoValor,taxa_percent:t.taxa,cliente_whatsapp:t.whats||null,aberta_em:t.aberta_em,aberta_por:t.aberta_por,atualizado_em:new Date().toISOString(),status:'aberta'};
+  return{id:t.id,nome:t.nome,itens:t.itens,pagamentos:t.pagamentos,desconto_tipo:t.descontoTipo,desconto_valor:t.descontoValor,taxa_percent:t.taxa,taxa_tipo:t.taxaTipo==='valor'?'valor':'percent',cliente_whatsapp:t.whats||null,aberta_em:t.aberta_em,aberta_por:t.aberta_por,atualizado_em:new Date().toISOString(),status:'aberta'};
 }
 async function gravarComanda(id){
   S.salvando.delete(id);
@@ -755,7 +757,7 @@ function renderTicket(){
     <div class="tk-ft">
       <div class="ln"><span>Produtos (${tv.qtd})</span><b>${fmt(tv.sub)}</b></div>
       <div class="ln desc"><button class="lk" onclick="abrirDesconto()">Desconto</button><b>${tv.desconto?'− '+fmt(tv.desconto):fmt(0)}</b></div>
-      <div class="ln"><button class="lk" onclick="abrirTaxa()">Tx. serviço ${Number(t.taxa)||0}%</button><b>${fmt(tv.taxa)}</b></div>
+      <div class="ln"><button class="lk" onclick="abrirTaxa()">Tx. serviço / acréscimo ${taxaRot(t)}</button><b>${fmt(tv.taxa)}</b></div>
       ${tv.pago?`<div class="ln pago"><button class="lk" onclick="abrirParcial()" style="color:var(--green)">Já pago</button><b>− ${fmt(tv.pago)}</b></div>`:''}
       <div class="total-box"><div class="l">${tv.pago?'FALTA':'TOTAL'}<small>Pix ou dinheiro</small></div><div class="t">${fmt(tv.pago?tv.restante:tv.total)}</div></div>
       <div class="cartao-ln">${tc.total!==tv.total?`no cartão: <b>${fmt(tv.pago?tc.restante:tc.total)}</b>`:'&nbsp;'}</div>
@@ -903,17 +905,35 @@ function abrirDesconto(){
   seg();
 }
 function abrirTaxa(){
-  const t=ticketAtual();
-  const ov=modal(hd('Taxa de serviço')+`
+  const t=ticketAtual();let tipo=t.taxaTipo==='valor'?'valor':'percent';
+  const ov=modal(hd('Taxa de serviço / acréscimo')+`
     <div class="md-bd">
-      <div class="notas" style="margin:0 0 14px">${[0,10,12,15,20].map(n=>`<button data-tx="${n}">${n}%</button>`).join('')}</div>
-      <div class="fld"><label>Taxa desta ${S.alvo==='balcao'?'venda':'comanda'} (%)</label><input id="txVal" type="number" min="0" step="0.5" value="${Number(t.taxa)||0}" autofocus /></div>
-      <label class="chk" style="margin-top:-4px"><input type="checkbox" id="txPadrao" /> usar como padrão nas novas comandas (hoje: ${S.taxaPadrao}%)</label>
+      <div class="fld"><div class="seg" id="txSeg"><button data-t="valor">R$ valor</button><button data-t="percent">% porcentagem</button></div></div>
+      <div class="notas" id="txAtalhos" style="margin:0 0 14px"></div>
+      <div class="fld"><label id="txLbl"></label><input id="txVal" type="text" autocomplete="off" autofocus /></div>
+      <div class="fld hint" id="txPrev"></div>
+      <label class="chk" id="txPadraoBox" style="margin-top:-4px"><input type="checkbox" id="txPadrao" /> usar como padrão nas novas comandas (hoje: ${S.taxaPadrao}%)</label>
     </div>
-    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Cancelar</button><button class="b-ok" id="txOk">Aplicar ↵</button></div>`);
-  ov.querySelectorAll('[data-tx]').forEach(b=>b.onclick=()=>{ov.querySelector('#txVal').value=b.dataset.tx;});
-  const ok=()=>{const v=Math.max(0,Number(ov.querySelector('#txVal').value)||0);t.taxa=v;if(ov.querySelector('#txPadrao').checked){S.taxaPadrao=v;lsSet(LS.taxa,v);}salvarTicket(t);ov._fechar();renderTicket();};
+    <div class="md-ft"><button class="b-red" id="txTirar">Tirar taxa</button><button class="b-ok" id="txOk">Aplicar ↵</button></div>`);
+  const inp=ov.querySelector('#txVal');
+  const ler=()=>tipo==='percent'?(Number(String(inp.value).replace(',','.'))||0):(lerMoeda(inp.value)||0);
+  const prev=()=>{const x=totais({...t,taxaTipo:tipo,taxa:ler()},'pix');ov.querySelector('#txPrev').textContent=`Taxa de ${fmt(x.taxa)} → total ${fmt(x.total)}`;};
+  const seg=()=>{
+    ov.querySelectorAll('#txSeg button').forEach(b=>b.classList.toggle('on',b.dataset.t===tipo));
+    ov.querySelector('#txLbl').textContent=tipo==='percent'?'Porcentagem (%)':'Valor (R$) — ex.: produto que subiu de preço';
+    inp.classList.toggle('moeda',tipo!=='percent');inp.inputMode=tipo==='percent'?'decimal':'numeric';inp.placeholder=tipo==='percent'?'Ex.: 10':'0,00';
+    ov.querySelector('#txAtalhos').innerHTML=(tipo==='percent'?[0,10,12,15,20].map(n=>`<button data-tx="${n}">${n}%</button>`):[2,5,10,15,20].map(n=>`<button data-tx="${n}">R$ ${n}</button>`)).join('');
+    ov.querySelectorAll('[data-tx]').forEach(b=>b.onclick=()=>{const n=Number(b.dataset.tx);if(tipo==='percent')inp.value=n;else setMoeda(inp,n);prev();});
+    ov.querySelector('#txPadraoBox').style.display=tipo==='percent'?'':'none';
+    prev();
+  };
+  if(t.taxa){if(tipo==='percent')inp.value=t.taxa;else setMoeda(inp,Number(t.taxa));}
+  ov.querySelectorAll('#txSeg button').forEach(b=>b.onclick=()=>{if(tipo!==b.dataset.t)inp.value='';tipo=b.dataset.t;seg();inp.focus();});
+  inp.oninput=prev;
+  const ok=()=>{const v=Math.max(0,ler());t.taxaTipo=tipo;t.taxa=v;if(tipo==='percent'&&ov.querySelector('#txPadrao').checked){S.taxaPadrao=v;lsSet(LS.taxa,v);}salvarTicket(t);ov._fechar();renderTicket();};
   ov.querySelector('#txOk').onclick=ok;
+  ov.querySelector('#txTirar').onclick=()=>{t.taxa=0;t.taxaTipo='percent';salvarTicket(t);ov._fechar();renderTicket();};
+  seg();
 }
 // Pagamento parcial: o cliente paga uma parte agora (ex.: dividir a conta).
 // O valor entra no caixa na hora (pdv_pagamentos); tirar exige gerente.
@@ -1080,7 +1100,7 @@ async function finalizarVenda(t,forma,nome,whats,pinGerente){
   const x=totais(t,forma);const campoP=ehCartao(forma)?'pc':'pv';
   const ehBalcao=S.alvo==='balcao';
   const partes=['PDV',ehBalcao?'BALCÃO':'Comanda '+t.nome,NOMES_FORMA[forma].toUpperCase()];
-  if(x.taxa)partes.push(`Taxa ${t.taxa}%: ${fmt(x.taxa)}`);
+  if(x.taxa)partes.push(`Taxa${t.taxaTipo==='valor'?' (valor)':' '+t.taxa+'%'}: ${fmt(x.taxa)}`);
   if(x.desconto)partes.push('Desconto: '+fmt(x.desconto));
   if(t.pagamentos.length)partes.push('Pagamentos parciais: '+t.pagamentos.map(p=>(NOMES_FORMA[p.forma]||p.forma)+' '+fmt(p.valor)).join(' + '));
   const avulsos=t.itens.filter(i=>i.avulso);if(avulsos.length)partes.push('Avulsos: '+avulsos.map(i=>i.nome).join(', '));
@@ -1120,7 +1140,7 @@ function imprimirConta(){
   $('impressao').innerHTML=`<div style="text-align:center;font-weight:bold;font-size:15px">CLUB ALPHA</div><div style="text-align:center">conferência de conta — não é documento fiscal</div><hr>
     <div>${esc(S.alvo==='balcao'?'Balcão':t.nome)} · ${new Date().toLocaleString('pt-BR')}</div><hr>
     ${t.itens.map(i=>`<div>${i.qtd}x ${esc(i.nome)}${i.variacao?' '+esc(i.variacao):''}</div><div style="text-align:right">${fmt(i.pv*i.qtd)}</div>`).join('')}<hr>
-    <div>Subtotal: ${fmt(v.sub)}</div>${v.taxa?`<div>Taxa serviço ${t.taxa}%: ${fmt(v.taxa)}</div>`:''}${v.desconto?`<div>Desconto: -${fmt(v.desconto)}</div>`:''}${v.pago?`<div>Já pago: -${fmt(v.pago)}</div>`:''}
+    <div>Subtotal: ${fmt(v.sub)}</div>${v.taxa?`<div>Taxa serviço ${taxaRot(t)}: ${fmt(v.taxa)}</div>`:''}${v.desconto?`<div>Desconto: -${fmt(v.desconto)}</div>`:''}${v.pago?`<div>Já pago: -${fmt(v.pago)}</div>`:''}
     <div style="font-size:15px;font-weight:bold">TOTAL PIX/DINHEIRO: ${fmt(v.pago?v.restante:v.total)}</div>${c.total!==v.total?`<div>No cartão: ${fmt(c.pago?c.restante:c.total)}</div>`:''}<hr><div style="text-align:center">obrigado!</div>`;
   window.print();
 }
@@ -1135,7 +1155,7 @@ function transmitirCliente(extra){
   if(extra!==undefined)extraCliente=extra||null;
   const t=ticketAtual();if(!t)return;
   const v=totais(t,'pix'),c=totais(t,'cartao');
-  const estado={nome:S.alvo==='balcao'?'':t.nome,itens:t.itens.map(i=>({n:i.nome+(i.variacao?' · '+i.variacao:''),q:i.qtd,v:r2(i.pv*i.qtd)})),sub:v.sub,taxa:v.taxa,taxaP:t.taxa,desconto:v.desconto,pago:v.pago,total:v.pago?v.restante:v.total,cartao:c.pago?c.restante:c.total,extra:extraCliente,ts:Date.now()};
+  const estado={nome:S.alvo==='balcao'?'':t.nome,itens:t.itens.map(i=>({n:i.nome+(i.variacao?' · '+i.variacao:''),q:i.qtd,v:r2(i.pv*i.qtd)})),sub:v.sub,taxa:v.taxa,taxaP:taxaRot(t),desconto:v.desconto,pago:v.pago,total:v.pago?v.restante:v.total,cartao:c.pago?c.restante:c.total,extra:extraCliente,ts:Date.now()};
   if(extraCliente&&extraCliente.fim)extraCliente=null;
   lsSet(LS.cliente,estado);
   if(canal)canal.postMessage(estado);
@@ -1159,7 +1179,7 @@ function iniciarTelaCliente(){
         :`<div class="cl-lbl">${e.pago?'FALTA PAGAR':'TOTAL'}</div><div class="cl-total">${fmt(e.total)}</div>
           <div class="cl-det">no Pix ou dinheiro</div>
           ${e.cartao!==e.total?`<div class="cl-cartao">no cartão: <b>${fmt(e.cartao)}</b></div>`:''}
-          <div class="cl-det" style="margin-top:16px">${e.itens.length?`Produtos ${fmt(e.sub)}`:''}${e.taxa?`<br>Taxa de serviço ${e.taxaP}% ${fmt(e.taxa)}`:''}${e.desconto?`<br>Desconto −${fmt(e.desconto)}`:''}${e.pago?`<br>Já pago −${fmt(e.pago)}`:''}</div>`}
+          <div class="cl-det" style="margin-top:16px">${e.itens.length?`Produtos ${fmt(e.sub)}`:''}${e.taxa?`<br>Taxa de serviço ${e.taxaP} ${fmt(e.taxa)}`:''}${e.desconto?`<br>Desconto −${fmt(e.desconto)}`:''}${e.pago?`<br>Já pago −${fmt(e.pago)}`:''}</div>`}
       </div>`;
     if(e.extra&&e.extra.pix)desenharQR($('clQr'),e.extra.pix,300);
   };
