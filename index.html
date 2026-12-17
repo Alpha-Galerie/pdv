@@ -145,6 +145,11 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 .ver-seg button.on{background:var(--gold);color:#111}
 .ver-seg button.on:last-child{background:var(--blue);color:#111}
 .total-box.car .t{color:var(--blue)}
+.sd-itens{border:1px solid var(--line2);border-radius:10px;padding:8px 12px;margin-bottom:12px;max-height:160px;overflow:auto}
+.sd-itens .ln{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:3px 0}
+.sd-mot{display:grid!important;grid-template-columns:1fr 1fr;margin-bottom:12px}
+.sd-mot button{padding:10px!important;font-size:13px!important}
+.sd-mot button.on{outline:2px solid var(--gold);background:rgba(212,175,55,.12)!important}
 .cartao-ln{text-align:right;font-size:12px;color:var(--dim2);margin-bottom:10px}
 .cartao-ln b{font-family:'JetBrains Mono',monospace;color:var(--blue)}
 .pay{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
@@ -781,7 +786,7 @@ function renderTicket(){
       </div>
       <div class="acoes">
         ${ehBalcao
-          ?`<button class="abrir" onclick="abrirComanda()">${t.itens.length?'Passar p/ comanda':'Abrir comanda'} (F3)</button>${t.itens.length?'<button onclick="limparBalcao()">Limpar</button>':''}`
+          ?`<button class="abrir" onclick="abrirComanda()">${t.itens.length?'Passar p/ comanda':'Abrir comanda'} (F3)</button>${t.itens.length?'<button onclick="abrirSaida()" title="Dar baixa sem vender: pagar fornecedor, consumo, perda">⬆ Saída s/ venda</button><button onclick="limparBalcao()">Limpar</button>':''}`
           :`<button onclick="abrirParcial()">Pagto. parcial</button><button onclick="imprimirConta()">🖨 Conta</button><button onclick="cancelarComanda()" style="color:var(--red)">Cancelar</button>`}
       </div>
     </div>`;
@@ -926,6 +931,46 @@ function abrirRecebimento(){
     ov._fechar();evento('fiado_recebido',v,{nome,forma:b.dataset.f});
     abrirFinalizar(b.dataset.f,t);
   });
+}
+// Saída SEM venda: o produto sai do estoque mas não entra dinheiro
+// (ex.: o fornecedor do cigarro abateu um Red Bull da conta). Lança os
+// produtos no balcão como numa venda e toca em "Saída s/ venda".
+const MOTIVOS_SAIDA={fornecedor:['🤝','Pagamento / abatimento a fornecedor','Ex.: abatido da compra de cigarro (R$ 226 → paguei R$ 200)'],consumo:['☕','Consumo da loja','Ex.: água para a equipe'],perda:['💥','Perda / quebra / vencido','Ex.: lata amassada, vencido'],brinde:['🎁','Brinde / cortesia','Ex.: cortesia para cliente fiel']};
+function abrirSaida(){
+  if(document.querySelector('.ov')||!podeVender())return;
+  if(S.alvo!=='balcao'){toast('Use no Balcão: lance os produtos lá e toque em “Saída s/ venda”','red');return;}
+  const t=S.balcao;
+  if(!t.itens.length){toast('Lance no balcão os produtos que vão sair (como numa venda) e toque em “Saída s/ venda”','red');return;}
+  const av=t.itens.filter(i=>!i.produto_id);
+  if(av.length){toast('Tire os itens avulsos: só produto do catálogo sai do estoque','red');return;}
+  let mot='fornecedor';
+  const ov=modal(hd('📦 Saída de produto sem venda')+`
+    <div class="md-bd">
+      <div class="aviso info">Os produtos <b>saem do estoque</b> mas <b>não entra dinheiro</b> no caixa. Fica registrado no relatório com o PIN do gerente.</div>
+      <div class="sd-itens">${t.itens.map(i=>`<div class="ln"><span>${i.qtd}× ${esc(i.nome)}${i.variacao?' · '+esc(i.variacao):''}</span><b>${fmt(i.pv*i.qtd)}</b></div>`).join('')}</div>
+      <div class="fld"><label>Motivo</label></div>
+      <div class="menu-cx sd-mot">${Object.entries(MOTIVOS_SAIDA).map(([k,m])=>`<button data-m="${k}">${m[0]} ${m[1]}</button>`).join('')}</div>
+      <div class="fld"><label>Detalhe (obrigatório)</label><input id="sdObs" autocomplete="off" /></div>
+      <div class="aviso hidden" id="sdErro"></div>
+    </div>
+    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Cancelar (Esc)</button><button class="b-ok" id="sdOk">Dar saída ↵</button></div>`);
+  const obs=ov.querySelector('#sdObs');
+  const marcar=()=>{ov.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===mot));obs.placeholder=MOTIVOS_SAIDA[mot][2];};
+  ov.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{mot=b.dataset.m;marcar();obs.focus();});
+  marcar();setTimeout(()=>obs.focus(),50);
+  const btn=ov.querySelector('#sdOk');
+  btn.onclick=async()=>{
+    const o=obs.value.trim();if(!o){toast('Escreva o detalhe da saída','red');obs.focus();return;}
+    const pin=await pedirPin('PIN do gerente','Saída sem venda · '+MOTIVOS_SAIDA[mot][1]);if(!pin)return;
+    btn.disabled=true;btn.textContent='Gravando…';
+    const {data,error}=await sb.rpc('pdv_saida_estoque',{p:{operador_id:S.operador.id,pin_gerente:pin,motivo:mot,observacao:o,
+      itens:t.itens.map(i=>({produto_id:i.produto_id,variacao_id:i.variacao_id||null,qtd:i.qtd,nome:i.nome+(i.variacao?' · '+i.variacao:'')}))}});
+    if(error){btn.disabled=false;btn.textContent='Dar saída ↵';const e=ov.querySelector('#sdErro');e.classList.remove('hidden');e.textContent=msgErro(error);return;}
+    ov._fechar();
+    S.balcao=novoTicket('Balcão',0);lsSet(LS.balcao,S.balcao);
+    transmitirCliente();renderTicket();carregarProdutos(true);
+    toast('✓ Saída registrada · '+(data&&data.itens)+' produto(s) baixados do estoque','green');
+  };
 }
 function abrirDesconto(){
   const t=ticketAtual();let tipo=t.descontoTipo||'valor';
@@ -1339,12 +1384,13 @@ function abrirMenuCaixa(){
       <button data-a="trocar">👤 Trocar operador<small>${S.operador?esc(S.operador.nome)+' sai':'—'} · o próximo entra com o PIN</small></button>
       <button data-a="sangria">⬆ Sangria<small>tirar dinheiro da gaveta · precisa do PIN do gerente</small></button>
       <button data-a="suprimento">⬇ Suprimento<small>colocar troco na gaveta</small></button>
+      <button data-a="saida">📦 Saída de produto sem venda<small>abater de fornecedor, consumo da loja, perda/quebra, brinde · PIN do gerente</small></button>
       <button data-a="receber">💵 Receber fiado / diferença<small>cliente que ficou devendo e voltou para pagar · sem lançar produto</small></button>
       <button data-a="fechar" class="fechar">🔒 Fechar o caixa<small>conferência do dinheiro, maquininha e Pix · relatório do dia</small></button>
     </div><div style="font-size:12px;color:var(--dim);margin-top:12px">Caixa aberto por ${esc(S.caixa.operador||'')} em ${new Date(S.caixa.aberto_em).toLocaleString('pt-BR')}</div></div>`);
   ov.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{ov._fechar();({
     trocar:()=>{S.operador=null;renderCaixaInfo();telaOperador();},
-    sangria:()=>movimentoCaixa('sangria'),suprimento:()=>movimentoCaixa('suprimento'),receber:abrirRecebimento,fechar:fecharCaixa})[b.dataset.a]();});
+    sangria:()=>movimentoCaixa('sangria'),suprimento:()=>movimentoCaixa('suprimento'),receber:abrirRecebimento,saida:abrirSaida,fechar:fecharCaixa})[b.dataset.a]();});
 }
 function movimentoCaixa(tipo){
   if(!podeVender())return;
@@ -1434,7 +1480,7 @@ async function fecharCaixa(){
 const ROT_ALERTA={item_removido:'Itens tirados da conta',qtd_reduzida:'Quantidades reduzidas',balcao_limpo:'Carrinho do balcão limpo com itens',
   comanda_cancelada:'Comandas canceladas',pagamento_estornado:'Pagamentos estornados',desconto:'Descontos dados',pin_incorreto:'PIN digitado errado',
   pin_gerente_incorreto:'PIN de gerente errado',conferencia_divergente:'Conferências que não bateram',venda_estoque_zerado:'Vendas acima do estoque do sistema',
-  item_avulso:'Itens avulsos (fora do catálogo)',correcao_manual:'Correções manuais no fechamento'};
+  item_avulso:'Itens avulsos (fora do catálogo)',saida_estoque:'Saídas de produto sem venda (fornecedor, consumo, perda)',correcao_manual:'Correções manuais no fechamento'};
 const ROT_FORMA={dinheiro:'💵 Dinheiro',pix:'◆ Pix',debito:'▣ Débito',credito:'▣ Crédito'};
 function htmlRelatorio(r){
   const c=r.caixa,v=r.vendas,f=r.formas,cf=r.conferencia||{},mv=r.movimentos;
