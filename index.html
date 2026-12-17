@@ -178,7 +178,9 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 .b-sec{background:var(--bg3);border:1px solid var(--line2)!important;color:var(--dim2)}
 .b-ok{background:var(--gold);color:#111}
 .b-ok:disabled{opacity:.5;cursor:wait}
-.b-ok.pix{background:var(--green)}.b-ok.car{background:var(--blue)}.b-ok.din{background:var(--orange)}
+.b-ok.pix{background:var(--green)}.b-ok.car{background:var(--blue)}.b-ok.din{background:var(--orange)}.b-ok.ifd{background:#ea1d2c;color:#fff}
+.pay-ifood{width:100%;margin-top:8px;background:#ea1d2c;color:#fff;font-weight:800;font-size:13px;letter-spacing:.04em;padding:11px;border-radius:8px}
+.pay-ifood:disabled{opacity:.4;cursor:not-allowed}
 .b-red{background:transparent;border:1px solid var(--red)!important;color:var(--red)}
 .fld{margin-bottom:14px}
 .fld label{display:block;font-size:11px;letter-spacing:.12em;color:var(--dim2);margin-bottom:6px;text-transform:uppercase;font-weight:600}
@@ -471,11 +473,13 @@ document.addEventListener('input',e=>{
 // Mesma regra de preço do site: cartão paga o preço de venda (promo,
 // quando menor); Pix/dinheiro paga o preço Pix, quando menor.
 function precosDe(p,v){
-  if(v&&valido(Number(v.preco))){const x=Number(v.preco);return{pv:x,pc:x};}
+  // pi = preço do iFood (cadastrado na retaguarda); sem ele, vale o do cartão.
+  const ifd=Number(p.preco_ifood), pi=x=>valido(ifd)&&ifd>0?ifd:x;
+  if(v&&valido(Number(v.preco))){const x=Number(v.preco);return{pv:x,pc:x,pi:pi(x)};}
   const cheio=Number(p.preco)||0, promo=Number(p.preco_promocional), pix=Number(p.preco_pix);
   const venda=(valido(promo)&&promo<cheio)?promo:cheio;
   const vista=(valido(pix)&&pix<venda)?pix:venda;
-  return{pv:vista,pc:venda};
+  return{pv:vista,pc:venda,pi:pi(venda)};
 }
 
 // ── TICKETS (balcão e comandas) ──
@@ -487,12 +491,17 @@ function verForma(t){return t&&t.ver==='cartao'?'cartao':'pix';}
 function mudarVer(v){const t=ticketAtual();if(!t)return;t.ver=v==='cartao'?'cartao':'vista';renderTicket();transmitirCliente();}
 function ticketAtual(){return S.alvo==='balcao'?S.balcao:S.comandas[S.alvo];}
 
+function precoItem(i,forma){
+  if(forma==='ifood')return Number(i.pi)>0?i.pi:i.pc;
+  return (forma==='cartao'||forma==='debito'||forma==='credito')?i.pc:i.pv;
+}
 function totais(t,forma){
-  const campo=(forma==='cartao'||forma==='debito'||forma==='credito')?'pc':'pv';
-  const sub=r2(t.itens.reduce((s,i)=>s+i[campo]*i.qtd,0));
-  const taxa=t.taxaTipo==='valor'?r2(Math.max(0,Number(t.taxa)||0)):r2(sub*(Number(t.taxa)||0)/100);
+  const ifd=forma==='ifood';
+  const sub=r2(t.itens.reduce((s,i)=>s+precoItem(i,forma)*i.qtd,0));
+  // iFood: preço e promoção são os do app — sem taxa de serviço nem desconto de balcão.
+  const taxa=ifd?0:t.taxaTipo==='valor'?r2(Math.max(0,Number(t.taxa)||0)):r2(sub*(Number(t.taxa)||0)/100);
   const base=r2(sub+taxa);
-  const dv=Math.max(0,Number(t.descontoValor)||0);
+  const dv=ifd?0:Math.max(0,Number(t.descontoValor)||0);
   const desconto=Math.min(base,r2(t.descontoTipo==='percent'?base*dv/100:dv));
   const total=r2(base-desconto);
   const pago=r2(t.pagamentos.reduce((s,p)=>s+Number(p.valor||0),0));
@@ -561,7 +570,7 @@ async function sair(){
 async function carregarProdutos(silencioso){
   try{
     const [pr,ct]=await Promise.all([
-      sb.from('produtos').select('id,codigo,codigo_barras,nome,marca,preco,preco_pix,preco_promocional,estoque,categoria_id,subcategoria,variacoes(id,nome,preco,estoque,ativo,ordem)').eq('ativo',true).limit(3000),
+      sb.from('produtos').select('id,codigo,codigo_barras,nome,marca,preco,preco_pix,preco_promocional,preco_ifood,no_ifood,estoque,categoria_id,subcategoria,variacoes(id,nome,preco,estoque,ativo,ordem)').eq('ativo',true).limit(3000),
       sb.from('categorias').select('id,nome,ordem,ativo').order('ordem',{ascending:true}),
     ]);
     if(pr.error)throw pr.error;
@@ -708,11 +717,11 @@ function adicionar(p,v,qtd=1,silencioso=false){
     if(!silencioso&&!confirm(`“${p.nome}${v?' · '+v.nome:''}” está com ${est||0} no estoque do sistema.\n\nSe o produto está na sua mão, o estoque cadastrado está errado. Vender mesmo assim?\n(o estoque fica negativo e aparece em vermelho na retaguarda para recontar)`))return;
     evento('venda_estoque_zerado',null,{nome:p.nome+(v?' · '+v.nome:''),estoque:est||0,qtd:jaNoTicket+qtd});
   }
-  const {pv,pc}=precosDe(p,v);
+  const {pv,pc,pi}=precosDe(p,v);
   const key='p'+p.id+'-'+(v?v.id:'');
   const ex=t.itens.find(i=>i.key===key);
   if(ex)ex.qtd+=qtd;
-  else t.itens.push({key,produto_id:p.id,variacao_id:v?v.id:null,codigo:p.codigo||'',nome:p.nome,variacao:v?v.nome:'',pv,pc,qtd});
+  else t.itens.push({key,produto_id:p.id,variacao_id:v?v.id:null,codigo:p.codigo||'',nome:p.nome,variacao:v?v.nome:'',pv,pc,pi,qtd});
   ultimoKey=key;
   salvarTicket(t);renderTicket();renderGrid();
   toast('+ '+p.nome+(v?' · '+v.nome:''),'green');
@@ -784,6 +793,7 @@ function renderTicket(){
         <button class="deb" ${t.itens.length?'':'disabled'} onclick="abrirFinalizar('debito')">▣ DÉBITO<kbd>F10</kbd></button>
         <button class="cre" ${t.itens.length?'':'disabled'} onclick="abrirFinalizar('credito')">▣ CRÉDITO<kbd>F11</kbd></button>
       </div>
+      ${ehBalcao?`<button class="pay-ifood" ${t.itens.length?'':'disabled'} onclick="abrirFinalizar('ifood')" title="Lançar pedido que chegou pelo iFood: baixa o estoque e fica fora da gaveta">🛵 PEDIDO IFOOD · ${fmt(totais(t,'ifood').total)}</button>`:''}
       <div class="acoes">
         ${ehBalcao
           ?`<button class="abrir" onclick="abrirComanda()">${t.itens.length?'Passar p/ comanda':'Abrir comanda'} (F3)</button>${t.itens.length?'<button onclick="abrirSaida()" title="Dar baixa sem vender: pagar fornecedor, consumo, perda">⬆ Saída s/ venda</button><button onclick="limparBalcao()">Limpar</button>':''}`
@@ -1103,12 +1113,13 @@ function pixCopiaECola(valor,txid){
 }
 
 // ── FINALIZAR ──
-const NOMES_FORMA={pix:'Pix',dinheiro:'Dinheiro',cartao:'Cartão',debito:'Débito',credito:'Crédito'};
+const NOMES_FORMA={pix:'Pix',dinheiro:'Dinheiro',cartao:'Cartão',debito:'Débito',credito:'Crédito',ifood:'iFood'};
 const ehCartao=f=>f==='debito'||f==='credito'||f==='cartao';
 function abrirFinalizar(forma,tExt){
   const t=tExt||ticketAtual();if(!t||!t.itens.length){toast('Nenhum produto lançado','red');return;}
   if(document.querySelector('.ov')||!podeVender())return;
-  if(!tExt){t.ver=ehCartao(forma)?'cartao':'vista';renderTicket();transmitirCliente();}
+  if(forma==='ifood'&&(tExt||S.alvo!=='balcao'||t.pagamentos.length)){toast('Pedido iFood se lança no balcão, sem comanda','red');return;}
+  if(!tExt&&forma!=='ifood'){t.ver=ehCartao(forma)?'cartao':'vista';renderTicket();transmitirCliente();}
   const x=totais(t,forma);
   if(!t.numeroPendente)t.numeroPendente='PDV'+Date.now().toString().slice(-10);
   const valor=x.restante;
@@ -1120,6 +1131,8 @@ function abrirFinalizar(forma,tExt){
       ${forma==='dinheiro'?`<div class="fld"><label>Valor recebido (R$)</label><input id="fzRec" type="text" inputmode="numeric" autocomplete="off" class="moeda" autofocus placeholder="${moedaTexto(valor)}" /></div>
         <div class="notas">${[valor,50,100,200].filter((v,i,a)=>v>=valor&&a.indexOf(v)===i).map(v=>`<button data-n="${v}">${fmt(v)}</button>`).join('')}</div>
         <div class="troco ok" id="fzTroco">Sem troco</div>`:''}
+      ${forma==='ifood'?`<div class="fld"><label>Nº do pedido no iFood (obrigatório)</label><input id="fzIfood" autocomplete="off" autofocus placeholder="ex.: 4821" /></div>
+        <div class="aviso info">Preços do <b>iFood</b>. Baixa o estoque, mas <b>não entra na gaveta</b>: o dinheiro vem no repasse do iFood.</div>`:''}
       ${ehCartao(forma)?`<div class="aviso info">Passe no <b>${NOMES_FORMA[forma].toUpperCase()}</b> na maquininha e só confirme aqui depois de aprovado. O total da maquininha é conferido no fechamento do caixa.</div>`:''}
       <div class="row">
         <div class="fld" style="flex:1"><label>Cliente (opcional)</label><input id="fzNome" value="${t._externo?esc(t.cliente||''):S.alvo==='balcao'?'':esc(t.nome)}" placeholder="Balcão" /></div>
@@ -1127,7 +1140,7 @@ function abrirFinalizar(forma,tExt){
       </div>
       <div class="aviso hidden" id="fzErro"></div>
     </div>
-    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar (Esc)</button><button class="b-ok ${forma==='pix'?'pix':ehCartao(forma)?'car':'din'}" id="fzOk" ${forma!=='dinheiro'?'autofocus':''}>✓ Confirmar venda ↵</button></div>`,
+    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar (Esc)</button><button class="b-ok ${forma==='pix'?'pix':forma==='ifood'?'ifd':ehCartao(forma)?'car':'din'}" id="fzOk" ${forma!=='dinheiro'&&forma!=='ifood'?'autofocus':''}>✓ Confirmar venda ↵</button></div>`,
     {onClose:()=>{pixVivo=false;clearTimeout(pixTimer);transmitirCliente();}});
   // Pix: a cobrança é criada no Mercado Pago (função pdv-pix). O QR cai
   // sempre na conta da loja, já com o valor, e o PDV acompanha o pagamento:
@@ -1178,6 +1191,7 @@ function abrirFinalizar(forma,tExt){
     t._pixObs=forma!=='pix'?null:pixPago?'Pix Mercado Pago '+pixId+' aprovado':'Pix confirmado manualmente pelo operador'+(pixId?' (cobrança MP '+pixId+' sem confirmação)':'');
     btn.disabled=true;btn.textContent='Gravando…';
     const nome=ov.querySelector('#fzNome').value.trim(),whats=ov.querySelector('#fzWhats').value.trim();
+    if(forma==='ifood'){t._ifood=(ov.querySelector('#fzIfood').value||'').trim();if(!t._ifood){btn.disabled=false;btn.textContent='✓ Confirmar venda ↵';toast('Digite o número do pedido no iFood','red');ov.querySelector('#fzIfood').focus();return;}}
     let res=await finalizarVenda(t,forma,nome,whats,null);
     if(!res.ok&&res.gerente){
       const pin=await pedirPin('PIN do gerente',res.erro);
@@ -1192,9 +1206,10 @@ function abrirFinalizar(forma,tExt){
   btn.onclick=confirmar;
 }
 async function finalizarVenda(t,forma,nome,whats,pinGerente){
-  const x=totais(t,forma);const campoP=ehCartao(forma)?'pc':'pv';
+  const x=totais(t,forma);
   const ext=!!t._externo, ehBalcao=ext||S.alvo==='balcao';
   const partes=['PDV',ext?'RECEBIMENTO DE FIADO/DIFERENÇA':ehBalcao?'BALCÃO':'Comanda '+t.nome,NOMES_FORMA[forma].toUpperCase()];
+  if(forma==='ifood')partes.push('Pedido iFood #'+t._ifood);
   if(x.taxa)partes.push(`Taxa${t.taxaTipo==='valor'?' (valor)':' '+t.taxa+'%'}: ${fmt(x.taxa)}`);
   if(x.desconto)partes.push('Desconto: '+fmt(x.desconto));
   if(t.pagamentos.length)partes.push('Pagamentos parciais: '+t.pagamentos.map(p=>(NOMES_FORMA[p.forma]||p.forma)+' '+fmt(p.valor)).join(' + '));
@@ -1203,9 +1218,9 @@ async function finalizarVenda(t,forma,nome,whats,pinGerente){
   partes.push('Operador: '+S.operador.nome);
   const payload={
     numero:t.numeroPendente, caixa_id:S.caixa.id, operador_id:S.operador.id, comanda_id:ehBalcao?null:t.id,
-    cliente_nome:nome||(ext?'Recebimento de fiado':ehBalcao?'Balcão':t.nome), cliente_whatsapp:whats,
-    forma, taxa:x.taxa, desconto:x.desconto, pin_gerente:pinGerente||null, observacoes:partes.join(' · '),
-    itens:t.itens.map(i=>({produto_id:i.produto_id,variacao_id:i.variacao_id,nome:i.nome+(i.variacao?' · '+i.variacao:''),codigo:i.codigo||null,qtd:i.qtd,preco:i[campoP]})),
+    cliente_nome:nome||(ext?'Recebimento de fiado':forma==='ifood'?'iFood':ehBalcao?'Balcão':t.nome), cliente_whatsapp:whats,
+    forma, ifood_codigo:forma==='ifood'?t._ifood:null, taxa:x.taxa, desconto:x.desconto, pin_gerente:pinGerente||null, observacoes:partes.join(' · '),
+    itens:t.itens.map(i=>({produto_id:i.produto_id,variacao_id:i.variacao_id,nome:i.nome+(i.variacao?' · '+i.variacao:''),codigo:i.codigo||null,qtd:i.qtd,preco:precoItem(i,forma)})),
   };
   // Garante que a comanda está gravada antes de fechar.
   if(!ext&&!ehBalcao&&(S.salvando.has(t.id)||t._pendente)){clearTimeout(S.salvando.get(t.id));await gravarComanda(t.id);}
@@ -1481,7 +1496,7 @@ const ROT_ALERTA={item_removido:'Itens tirados da conta',qtd_reduzida:'Quantidad
   comanda_cancelada:'Comandas canceladas',pagamento_estornado:'Pagamentos estornados',desconto:'Descontos dados',pin_incorreto:'PIN digitado errado',
   pin_gerente_incorreto:'PIN de gerente errado',conferencia_divergente:'Conferências que não bateram',venda_estoque_zerado:'Vendas acima do estoque do sistema',
   item_avulso:'Itens avulsos (fora do catálogo)',saida_estoque:'Saídas de produto sem venda (fornecedor, consumo, perda)',correcao_manual:'Correções manuais no fechamento'};
-const ROT_FORMA={dinheiro:'💵 Dinheiro',pix:'◆ Pix',debito:'▣ Débito',credito:'▣ Crédito'};
+const ROT_FORMA={dinheiro:'💵 Dinheiro',pix:'◆ Pix',debito:'▣ Débito',credito:'▣ Crédito',ifood:'🛵 iFood'};
 function htmlRelatorio(r){
   const c=r.caixa,v=r.vendas,f=r.formas,cf=r.conferencia||{},mv=r.movimentos;
   const dif=k=>{const d=cf.diferenca&&cf.diferenca[k];if(d===undefined||d===null)return'—';if(d==='nao_conferido')return'<span class="neg">não conferido</span>';const n=Number(d);return n===0?'<span class="pos">ok</span>':`<span class="${n<0?'neg':'pos'}">${n>0?'+':''}${fmt(n)}</span>`;};
@@ -1498,7 +1513,8 @@ function htmlRelatorio(r){
       <div class="kpi"><b>${fmt(v.descontos)}</b><span>descontos</span></div><div class="kpi"><b>${fmt(v.taxa_servico)}</b><span>taxa de serviço</span></div><div class="kpi"><b>${fmt(v.avulsos)}</b><span>avulsos</span></div></div>
     <h4>Por forma de pagamento</h4>
     <table><tr><th>Forma</th><th>Recebido</th><th>Esperado</th><th>Contado</th><th>Diferença</th></tr>
-      ${['dinheiro','pix','debito','credito'].map(k=>`<tr><td>${ROT_FORMA[k]}</td><td>${fmt(f[k])}</td><td>${esp(k)}</td><td>${cont(k)}</td><td>${dif(k)}</td></tr>`).join('')}</table>
+      ${['dinheiro','pix','debito','credito'].map(k=>`<tr><td>${ROT_FORMA[k]}</td><td>${fmt(f[k])}</td><td>${esp(k)}</td><td>${cont(k)}</td><td>${dif(k)}</td></tr>`).join('')}
+      ${Number(f.ifood)?`<tr><td>${ROT_FORMA.ifood} · ${f.ifood_qtd||0} pedido(s)</td><td>${fmt(f.ifood)}</td><td colspan="3" style="color:var(--dim)">fora da gaveta · taxa estimada ${fmt(f.ifood_taxa_estimada||0)} · repasse ≈ ${fmt(Number(f.ifood)-Number(f.ifood_taxa_estimada||0))}</td></tr>`:''}</table>
     <div style="font-size:12px;color:var(--dim);margin-top:6px">Esperado em dinheiro = fundo ${fmt(c.fundo_troco)} + vendas em dinheiro + suprimentos ${fmt(mv.suprimentos)} − sangrias ${fmt(mv.sangrias)}</div>
     ${mv.lista&&mv.lista.length?`<h4>Sangrias e suprimentos</h4><table>${mv.lista.map(m=>`<tr><td>${m.tipo==='sangria'?'⬆ Sangria':'⬇ Suprimento'} · ${esc(m.motivo||'')}<br><small style="color:var(--dim)">${esc(m.operador||'')}${m.autorizado_por?' · autorizado por '+esc(m.autorizado_por):''}</small></td><td>${fmt(m.valor)}</td></tr>`).join('')}</table>`:''}
     <h4>Pontos de atenção</h4>
