@@ -358,6 +358,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
         <input class="cod mono" id="codigo" placeholder="Código / barras ↵" autocomplete="off" inputmode="numeric" />
         <label class="chk"><input type="checkbox" id="soEstoque" checked /> só com estoque</label>
         <button class="btn-avulso" onclick="abrirAvulso()">+ Avulso</button>
+        <button class="btn-avulso" onclick="abrirRecebimento()" title="Cliente que ficou devendo e voltou para pagar">💵 Receber fiado</button>
         <button class="btn-foto" onclick="tirarFoto()" title="Tire uma foto dos produtos no balcão">📷 Foto</button>
         <input type="file" id="fotoInput" accept="image/*" capture="environment" class="hidden" onchange="fotoEscolhida(this.files[0])" />
       </div>
@@ -896,6 +897,36 @@ function abrirAvulso(){
   };
   ov.querySelector('#avOk').onclick=ok;
 }
+// Fiado / diferença: o cliente pagou menos (ex.: deu desconto) e volta depois
+// com o resto. Vira uma "venda" de um item avulso, sem estoque, na forma que
+// ele pagar — assim entra no dinheiro esperado / maquininha / Pix do caixa.
+function abrirRecebimento(){
+  if(document.querySelector('.ov')||!podeVender())return;
+  const ov=modal(hd('💵 Receber fiado / diferença')+`
+    <div class="md-bd">
+      <div class="aviso info">O cliente ficou devendo e voltou para pagar. <b>Não lança produto e não mexe no estoque</b> — só registra o dinheiro para o caixa bater.</div>
+      <div class="fld"><label>Valor recebido (R$)</label><input id="rcVal" type="text" inputmode="numeric" autocomplete="off" class="moeda" placeholder="0,00" autofocus /></div>
+      <div class="notas" style="margin:0 0 14px">${[2,3,5,10,20].map(n=>`<button data-rc="${n}">${fmt(n)}</button>`).join('')}</div>
+      <div class="fld"><label>Quem pagou (opcional)</label><input id="rcNome" placeholder="Ex.: João do Guaraná" /></div>
+      <div class="fld"><label>Pagou como?</label></div>
+      <div class="pay" style="grid-template-columns:1fr 1fr 1fr 1fr">
+        <button class="pix" data-f="pix">◆ PIX</button><button class="din" data-f="dinheiro">$ DINHEIRO</button>
+        <button class="deb" data-f="debito">▣ DÉBITO</button><button class="cre" data-f="credito">▣ CRÉDITO</button>
+      </div>
+    </div>
+    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Cancelar (Esc)</button></div>`);
+  const inp=ov.querySelector('#rcVal');
+  ov.querySelectorAll('[data-rc]').forEach(b=>b.onclick=()=>{setMoeda(inp,Number(b.dataset.rc));});
+  ov.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{
+    const v=r2(lerMoeda(inp.value)||0);if(v<=0){toast('Digite o valor recebido','red');inp.focus();return;}
+    const nome=ov.querySelector('#rcNome').value.trim();
+    const t=novoTicket(nome||'Recebimento',0);
+    t._externo=true;t.cliente=nome;
+    t.itens.push({key:'r'+Date.now(),produto_id:null,variacao_id:null,codigo:'',nome:'RECEBIMENTO DE FIADO / DIFERENÇA'+(nome?' · '+nome:''),variacao:'',pv:v,pc:v,qtd:1,avulso:true});
+    ov._fechar();evento('fiado_recebido',v,{nome,forma:b.dataset.f});
+    abrirFinalizar(b.dataset.f,t);
+  });
+}
 function abrirDesconto(){
   const t=ticketAtual();let tipo=t.descontoTipo||'valor';
   const ov=modal(hd('Desconto')+`
@@ -1029,24 +1060,24 @@ function pixCopiaECola(valor,txid){
 // ── FINALIZAR ──
 const NOMES_FORMA={pix:'Pix',dinheiro:'Dinheiro',cartao:'Cartão',debito:'Débito',credito:'Crédito'};
 const ehCartao=f=>f==='debito'||f==='credito'||f==='cartao';
-function abrirFinalizar(forma){
-  const t=ticketAtual();if(!t||!t.itens.length){toast('Nenhum produto lançado','red');return;}
+function abrirFinalizar(forma,tExt){
+  const t=tExt||ticketAtual();if(!t||!t.itens.length){toast('Nenhum produto lançado','red');return;}
   if(document.querySelector('.ov')||!podeVender())return;
-  t.ver=ehCartao(forma)?'cartao':'vista';renderTicket();transmitirCliente();
+  if(!tExt){t.ver=ehCartao(forma)?'cartao':'vista';renderTicket();transmitirCliente();}
   const x=totais(t,forma);
   if(!t.numeroPendente)t.numeroPendente='PDV'+Date.now().toString().slice(-10);
   const valor=x.restante;
   const ov=modal(hd(`Finalizar no ${NOMES_FORMA[forma]}`)+`
     <div class="md-bd">
-      <div class="big-valor"><div class="l">${x.pago?'FALTA RECEBER':'TOTAL A RECEBER'}</div><div class="v">${fmt(valor)}</div>
-        <div class="s">${x.qtd} ${x.qtd===1?'item':'itens'} · ${S.alvo==='balcao'?'Balcão':esc(t.nome)}${x.desconto?' · desconto '+fmt(x.desconto):''}${x.taxa?' · taxa '+fmt(x.taxa):''}${x.pago?' · já pago '+fmt(x.pago):''}</div></div>
+      <div class="big-valor"><div class="l">${t._externo?'RECEBIMENTO DE FIADO':x.pago?'FALTA RECEBER':'TOTAL A RECEBER'}</div><div class="v">${fmt(valor)}</div>
+        <div class="s">${t._externo?esc(t.cliente||'sem produto, não mexe no estoque'):`${x.qtd} ${x.qtd===1?'item':'itens'} · ${S.alvo==='balcao'?'Balcão':esc(t.nome)}`}${x.desconto?' · desconto '+fmt(x.desconto):''}${x.taxa?' · taxa '+fmt(x.taxa):''}${x.pago?' · já pago '+fmt(x.pago):''}</div></div>
       ${forma==='pix'?`<div class="qr-wrap" id="fzPixBox"><div class="spin"></div><div style="font-size:13px;color:var(--dim2)">Gerando o Pix no Mercado Pago…</div></div>`:''}
       ${forma==='dinheiro'?`<div class="fld"><label>Valor recebido (R$)</label><input id="fzRec" type="text" inputmode="numeric" autocomplete="off" class="moeda" autofocus placeholder="${moedaTexto(valor)}" /></div>
         <div class="notas">${[valor,50,100,200].filter((v,i,a)=>v>=valor&&a.indexOf(v)===i).map(v=>`<button data-n="${v}">${fmt(v)}</button>`).join('')}</div>
         <div class="troco ok" id="fzTroco">Sem troco</div>`:''}
       ${ehCartao(forma)?`<div class="aviso info">Passe no <b>${NOMES_FORMA[forma].toUpperCase()}</b> na maquininha e só confirme aqui depois de aprovado. O total da maquininha é conferido no fechamento do caixa.</div>`:''}
       <div class="row">
-        <div class="fld" style="flex:1"><label>Cliente (opcional)</label><input id="fzNome" value="${S.alvo==='balcao'?'':esc(t.nome)}" placeholder="Balcão" /></div>
+        <div class="fld" style="flex:1"><label>Cliente (opcional)</label><input id="fzNome" value="${t._externo?esc(t.cliente||''):S.alvo==='balcao'?'':esc(t.nome)}" placeholder="Balcão" /></div>
         <div class="fld" style="flex:1"><label>WhatsApp · Alpha Club</label><input id="fzWhats" inputmode="tel" value="${esc(t.whats||'')}" placeholder="soma pontos" /></div>
       </div>
       <div class="aviso hidden" id="fzErro"></div>
@@ -1117,8 +1148,8 @@ function abrirFinalizar(forma){
 }
 async function finalizarVenda(t,forma,nome,whats,pinGerente){
   const x=totais(t,forma);const campoP=ehCartao(forma)?'pc':'pv';
-  const ehBalcao=S.alvo==='balcao';
-  const partes=['PDV',ehBalcao?'BALCÃO':'Comanda '+t.nome,NOMES_FORMA[forma].toUpperCase()];
+  const ext=!!t._externo, ehBalcao=ext||S.alvo==='balcao';
+  const partes=['PDV',ext?'RECEBIMENTO DE FIADO/DIFERENÇA':ehBalcao?'BALCÃO':'Comanda '+t.nome,NOMES_FORMA[forma].toUpperCase()];
   if(x.taxa)partes.push(`Taxa${t.taxaTipo==='valor'?' (valor)':' '+t.taxa+'%'}: ${fmt(x.taxa)}`);
   if(x.desconto)partes.push('Desconto: '+fmt(x.desconto));
   if(t.pagamentos.length)partes.push('Pagamentos parciais: '+t.pagamentos.map(p=>(NOMES_FORMA[p.forma]||p.forma)+' '+fmt(p.valor)).join(' + '));
@@ -1127,12 +1158,12 @@ async function finalizarVenda(t,forma,nome,whats,pinGerente){
   partes.push('Operador: '+S.operador.nome);
   const payload={
     numero:t.numeroPendente, caixa_id:S.caixa.id, operador_id:S.operador.id, comanda_id:ehBalcao?null:t.id,
-    cliente_nome:nome||(ehBalcao?'Balcão':t.nome), cliente_whatsapp:whats,
+    cliente_nome:nome||(ext?'Recebimento de fiado':ehBalcao?'Balcão':t.nome), cliente_whatsapp:whats,
     forma, taxa:x.taxa, desconto:x.desconto, pin_gerente:pinGerente||null, observacoes:partes.join(' · '),
     itens:t.itens.map(i=>({produto_id:i.produto_id,variacao_id:i.variacao_id,nome:i.nome+(i.variacao?' · '+i.variacao:''),codigo:i.codigo||null,qtd:i.qtd,preco:i[campoP]})),
   };
   // Garante que a comanda está gravada antes de fechar.
-  if(!ehBalcao&&(S.salvando.has(t.id)||t._pendente)){clearTimeout(S.salvando.get(t.id));await gravarComanda(t.id);}
+  if(!ext&&!ehBalcao&&(S.salvando.has(t.id)||t._pendente)){clearTimeout(S.salvando.get(t.id));await gravarComanda(t.id);}
   const {data,error}=await sb.rpc('pdv_finalizar_venda',{p:payload});
   if(error){
     console.warn('Venda:',error);
@@ -1142,7 +1173,8 @@ async function finalizarVenda(t,forma,nome,whats,pinGerente){
     return{ok:false,erro:/fetch|network|Failed/i.test(error.message)?'Sem internet. A venda NÃO foi gravada. Confira a conexão e tente de novo (não duplica).':'Erro ao gravar: '+error.message};
   }
   setOnline(true);
-  if(ehBalcao){S.balcao=novoTicket('Balcão',0);lsSet(LS.balcao,S.balcao);}
+  if(ext){}
+  else if(ehBalcao){S.balcao=novoTicket('Balcão',0);lsSet(LS.balcao,S.balcao);}
   else{clearTimeout(S.salvando.get(t.id));S.salvando.delete(t.id);delete S.comandas[t.id];lsSet(LS.comandasCache,S.comandas);S.alvo='balcao';}
   transmitirCliente({fim:true,valor:x.restante});
   $('ticket').classList.remove('aberto');
@@ -1307,11 +1339,12 @@ function abrirMenuCaixa(){
       <button data-a="trocar">👤 Trocar operador<small>${S.operador?esc(S.operador.nome)+' sai':'—'} · o próximo entra com o PIN</small></button>
       <button data-a="sangria">⬆ Sangria<small>tirar dinheiro da gaveta · precisa do PIN do gerente</small></button>
       <button data-a="suprimento">⬇ Suprimento<small>colocar troco na gaveta</small></button>
+      <button data-a="receber">💵 Receber fiado / diferença<small>cliente que ficou devendo e voltou para pagar · sem lançar produto</small></button>
       <button data-a="fechar" class="fechar">🔒 Fechar o caixa<small>conferência do dinheiro, maquininha e Pix · relatório do dia</small></button>
     </div><div style="font-size:12px;color:var(--dim);margin-top:12px">Caixa aberto por ${esc(S.caixa.operador||'')} em ${new Date(S.caixa.aberto_em).toLocaleString('pt-BR')}</div></div>`);
   ov.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{ov._fechar();({
     trocar:()=>{S.operador=null;renderCaixaInfo();telaOperador();},
-    sangria:()=>movimentoCaixa('sangria'),suprimento:()=>movimentoCaixa('suprimento'),fechar:fecharCaixa})[b.dataset.a]();});
+    sangria:()=>movimentoCaixa('sangria'),suprimento:()=>movimentoCaixa('suprimento'),receber:abrirRecebimento,fechar:fecharCaixa})[b.dataset.a]();});
 }
 function movimentoCaixa(tipo){
   if(!podeVender())return;
