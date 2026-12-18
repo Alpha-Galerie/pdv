@@ -324,6 +324,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 .fc-resumo .tot{border-top:1px dashed var(--line2);margin-top:4px;padding-top:7px;font-weight:800}.fc-resumo .tot b{color:var(--gold);font-size:17px}
 .fc-resumo .sub{color:var(--dim2);font-size:12px;margin-top:4px}
 .moeda{font-family:'JetBrains Mono',monospace;font-size:20px;text-align:right;letter-spacing:.02em}
+.tb-btn.ifd-novo{background:#ea1d2c;color:#fff;border-color:#ea1d2c;animation:pisca 1s infinite}
+.ifd-card{border:1px solid var(--line2);border-radius:10px;padding:12px 14px;margin-bottom:10px;background:var(--bg)}
+.ifd-card.novo{border-color:#ea1d2c;box-shadow:0 0 0 1px #ea1d2c inset}
+.ifd-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.ifd-top b{font-size:16px}.ifd-st{font-size:11px;font-weight:800;padding:2px 8px;border-radius:10px;background:var(--bg3)}
+.ifd-it{font-size:13px;color:var(--dim2);margin:8px 0;line-height:1.5}
+.ifd-ac{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.ifd-ac button{flex:1;padding:11px;border-radius:8px;font-weight:800;font-size:13px}
+.ifd-err{color:var(--red);font-size:12px;margin-top:6px}
 </style>
 </head>
 <body>
@@ -350,6 +358,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
     <button class="tb-btn" id="btnVender" onclick="irVender()">🛒 Vender</button>
     <button class="tb-btn" id="btnComandas" onclick="irComandas()">📋 Comandas <span class="cnt" id="cntComandas">0</span> <kbd>F4</kbd></button>
     <button class="tb-btn" id="btnCaixa" onclick="abrirMenuCaixa()">🧾 Caixa</button>
+    <button class="tb-btn" id="btnIfood" onclick="abrirIfood()">🛵 iFood <span class="cnt" id="cntIfood">0</span></button>
     <div class="tb-spacer"></div>
     <button class="tb-btn" onclick="abrirTelaCliente()" title="Abre uma janela para o cliente acompanhar a conta (arraste para o 2º monitor ou vire a tela)">📺 Tela do cliente</button>
     <div class="tb-info" style="cursor:pointer" onclick="if(S.caixa){S.operador=null;renderCaixaInfo();telaOperador();}" title="Trocar operador"><span class="sync" id="syncDot" title="Conectado"></span><b id="opNome">—</b><br><span id="relogio"></span></div>
@@ -559,6 +568,7 @@ async function entrarNoApp(sess){
   await sincronizarComandas();
   setInterval(()=>sincronizarComandas(),15000);
   setInterval(()=>carregarProdutos(true),120000);
+  carregarIfood();setInterval(()=>carregarIfood(),10000);
   setInterval(()=>{if(S.view==='comandas')renderComandas();},30000);
 }
 async function sair(){
@@ -1241,6 +1251,87 @@ async function finalizarVenda(t,forma,nome,whats,pinGerente){
   renderTicket();renderContagem();if(S.view==='comandas')renderComandas();
   carregarProdutos(true);
   return{ok:true,negativos:data&&data.negativos};
+}
+
+// ── PEDIDOS IFOOD (chegam sozinhos pela integração) ──
+const IFD_ST={PLACED:'NOVO',CONFIRMED:'ACEITO',PREPARATION_STARTED:'PREPARANDO',READY_TO_PICKUP:'PRONTO',DISPATCHED:'SAIU P/ ENTREGA',CONCLUDED:'CONCLUÍDO',CANCELLED:'CANCELADO'};
+S.ifood=[];S.ifdVistos=null;
+async function carregarIfood(){
+  const desde=new Date(Date.now()-12*3600e3).toISOString();
+  const {data,error}=await sb.from('ifood_pedidos').select('order_id,display_id,status,tipo,entrega_por,cliente,total,dados,motivos_cancel,pedido_id,acao_em_curso,erro,criado_em')
+    .gte('criado_em',desde).order('criado_em',{ascending:false}).limit(40);
+  if(error){console.warn('iFood:',error);return;}
+  S.ifood=data||[];
+  const novos=S.ifood.filter(p=>p.status==='PLACED'&&!p.pedido_id);
+  const ativos=S.ifood.filter(p=>!['CONCLUDED','CANCELLED'].includes(p.status));
+  $('cntIfood').textContent=ativos.length;
+  $('btnIfood').classList.toggle('ifd-novo',novos.length>0);
+  const ids=new Set(novos.map(p=>p.order_id));
+  if(S.ifdVistos&&[...ids].some(id=>!S.ifdVistos.has(id))){toast('🛵 Novo pedido iFood!','');abrirIfood();}
+  if(novos.length)somIfood();
+  S.ifdVistos=ids;
+  if(S.ifdOv&&S.ifdOv.isConnected)renderIfood();
+}
+function somIfood(){
+  try{const c=new (window.AudioContext||window.webkitAudioContext)();[0,.25,.5].forEach(t=>{const o=c.createOscillator(),g=c.createGain();o.frequency.value=t===.25?660:880;o.connect(g);g.connect(c.destination);g.gain.setValueAtTime(.25,c.currentTime+t);g.gain.exponentialRampToValueAtTime(.001,c.currentTime+t+.2);o.start(c.currentTime+t);o.stop(c.currentTime+t+.22);});setTimeout(()=>c.close(),1200);}catch(e){}
+}
+function abrirIfood(){
+  if(S.ifdOv&&S.ifdOv.isConnected){renderIfood();return;}
+  S.ifdOv=modal(hd('🛵 Pedidos iFood')+'<div class="md-bd" id="ifdLista"></div>',{lg:true,onClose:()=>{S.ifdOv=null;}});
+  renderIfood();
+}
+function ifdEntrega(p){return p.tipo==='TAKEOUT'?'Retirada na loja':p.entrega_por==='MERCHANT'?'Entrega própria (nosso motoboy)':'Entrega iFood';}
+function renderIfood(){
+  const el=$('ifdLista');if(!el)return;
+  if(!S.ifood.length){el.innerHTML='<p style="color:var(--dim);text-align:center;padding:30px 0">Nenhum pedido nas últimas 12 horas.</p>';return;}
+  el.innerHTML=S.ifood.map(p=>{
+    const d=p.dados||{};const novo=p.status==='PLACED'&&!p.pedido_id;
+    const itens=(d.items||[]).map(i=>`${esc(i.quantity)}× ${esc(i.name)}${i.observations?` <i>(${esc(i.observations)})</i>`:''}`).join('<br>');
+    const end=d.delivery&&d.delivery.deliveryAddress;
+    const endTxt=p.entrega_por==='MERCHANT'&&end?`<div class="ifd-it">📍 ${esc(end.formattedAddress||[end.streetName,end.streetNumber,end.neighborhood].filter(Boolean).join(', '))}${end.complement?' · '+esc(end.complement):''}${end.reference?' · '+esc(end.reference):''}</div>`:'';
+    const fim=['CONCLUDED','CANCELLED'].includes(p.status);
+    let ac='';
+    if(p.acao_em_curso)ac=`<div class="ifd-it">⏳ Enviando ao iFood…</div>`;
+    else if(novo)ac=`<button class="b-ok ifd" onclick="ifdAceitar('${p.order_id}')">✓ ACEITAR</button><button class="b-sec" onclick="ifdCancelar('${p.order_id}')">Recusar</button>`;
+    else if(!fim){
+      if(p.entrega_por==='MERCHANT'&&p.tipo!=='TAKEOUT'){if(p.status!=='DISPATCHED')ac+=`<button class="b-ok" onclick="ifdAcao('${p.order_id}','dispatch')">🛵 Saiu p/ entrega</button>`;}
+      else if(p.status!=='READY_TO_PICKUP')ac+=`<button class="b-ok" onclick="ifdAcao('${p.order_id}','readyToPickup')">📦 Pronto p/ retirada</button>`;
+      ac+=`<button class="b-sec" onclick="ifdCancelar('${p.order_id}')">Cancelar</button>`;
+    }
+    return `<div class="ifd-card ${novo?'novo':''}">
+      <div class="ifd-top"><b>#${esc(p.display_id||'')} · ${esc(p.cliente||'Cliente')}</b><span class="ifd-st">${IFD_ST[p.status]||esc(p.status)}</span></div>
+      <div style="font-size:12px;color:var(--dim)">${minutos(p.criado_em)} · ${ifdEntrega(p)}</div>
+      <div class="ifd-it">${itens||'—'}</div>${endTxt}
+      <div style="font-weight:800">${fmt(Number(p.total)||0)}${p.pedido_id?' <span style="font-size:11px;color:var(--green)">· venda lançada</span>':''}</div>
+      ${p.erro?`<div class="ifd-err">${esc(p.erro)}</div>`:''}
+      ${ac?`<div class="ifd-ac">${ac}</div>`:''}
+    </div>`;}).join('');
+}
+async function ifdAceitar(id){
+  if(!podeVender())return;
+  const p=S.ifood.find(x=>x.order_id===id);if(!p)return;
+  p.acao_em_curso='confirm';renderIfood();
+  const {data,error}=await sb.rpc('ifood_pedido_aceitar',{p_order:id,p:{numero:'IFD'+Date.now().toString().slice(-10),caixa_id:S.caixa.id,operador_id:S.operador.id}});
+  if(error){p.acao_em_curso=null;renderIfood();if(/^CAIXA/.test(error.message))verificarCaixa();toast(msgErro(error),'red');return;}
+  toast('Pedido #'+(p.display_id||'')+' aceito · venda lançada','green');
+  if(data&&data.negativos&&data.negativos.length)toast('Atenção: estoque negativo em '+data.negativos.map(n=>n.nome).join(', '),'red');
+  carregarProdutos(true);setTimeout(carregarIfood,1500);
+}
+async function ifdAcao(id,acao,motivo){
+  const p=S.ifood.find(x=>x.order_id===id);if(p){p.acao_em_curso=acao;renderIfood();}
+  const {error}=await sb.rpc('ifood_pedido_acao',{p_order:id,p_acao:acao,p_motivo:motivo||null});
+  if(error){if(p)p.acao_em_curso=null;renderIfood();toast(msgErro(error),'red');return;}
+  setTimeout(carregarIfood,2000);
+}
+function ifdCancelar(id){
+  const p=S.ifood.find(x=>x.order_id===id);if(!p)return;
+  const mot=Array.isArray(p.motivos_cancel)?p.motivos_cancel:[];
+  if(!mot.length){toast('O iFood não informou motivos para este pedido. Cancele pelo Portal do Parceiro.','red');return;}
+  const ov=modal(hd('Cancelar pedido #'+esc(p.display_id||''))+`<div class="md-bd"><p style="font-size:13px;color:var(--dim2);margin-bottom:10px">Motivo (vai para o iFood e o cliente):</p>
+    <select id="ifdMot" style="width:100%;padding:12px;border-radius:8px;background:var(--bg3);color:var(--text);border:1px solid var(--line2)">${mot.map(m=>`<option value="${esc(m.cancelCodeId)}">${esc(m.description)}</option>`).join('')}</select>
+    ${p.pedido_id?'<p style="font-size:12px;color:var(--dim);margin-top:10px">A venda é cancelada e o estoque volta quando o iFood confirmar.</p>':''}</div>
+    <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Voltar</button><button class="b-ok ifd" id="ifdMotOk">Cancelar pedido</button></div>`);
+  ov.querySelector('#ifdMotOk').onclick=()=>{const m=ov.querySelector('#ifdMot').value;ov._fechar();ifdAcao(id,'requestCancellation',m);};
 }
 
 // ── IMPRIMIR CONTA (conferência para o cliente) ──
