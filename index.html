@@ -462,6 +462,25 @@ const r2 = v => Math.round((Number(v)||0)*100)/100;
 function fmt(v){return 'R$ '+r2(v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function norm(s){return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();}
+// Busca tolerante: "teros" acha "Theros", "tanqueri" acha "Tanqueray",
+// "whisky"/"uisque", letras dobradas etc.
+function chaveBusca(s){return norm(s).replace(/ph/g,'f').replace(/th/g,'t').replace(/sh/g,'x').replace(/ch/g,'x').replace(/qu/g,'c').replace(/[kq]/g,'c').replace(/w/g,'u').replace(/y/g,'i').replace(/h/g,'').replace(/ss/g,'s').replace(/([a-z])\1+/g,'$1');}
+// Apelidos: quem digita "cavalo" acha a dose E a garrafa de White Horse;
+// "gin" acha todos os gins; "vodca", "pinga", "breja", "refri"…
+const APELIDOS_BUSCA=[
+  [/white horse/,'cavalo cavalo branco whisky uisque'],[/jack daniel|johnnie|jhonnie|makers mark|red label|black label|chivas|ballantine|old parr/,'whisky uisque'],
+  [/theros|tanqueray|tanquery|gordon|beefeater|bombay/,'gin'],[/orloff|smirnoff|absolut|ciroc|belvedere/,'vodka vodca'],
+  [/velho barreiro|ypioca|51 |sagatiba/,'cachaca pinga'],[/tequi|jose cuervo/,'tequila'],[/aperol|campari/,'aperitivo'],[/licor|jager/,'licor'],
+  [/perini|chandon|espumante|prosecco/,'champanhe espumante'],[/vinho|carmenere|cabernet|malbec|merlot/,'vinho'],
+  [/corona|heineken|brahma|budweiser|skol|stella|amstel|spaten|original/,'cerveja breja'],
+  [/red bull|monster|baly|bali|mister hemp|energetico/,'energetico'],
+  [/coca|guarana|sprite|fanta|schweppes|soda/,'refrigerante refri'],[/agua mineral|santa rita|acquissima/,'agua'],
+  [/gelo/,'gelo'],[/carvao/,'carvao'],[/dose|copao/,'dose drink']];
+function textoBusca(p){
+  let t=norm([p.codigo,p.nome,p.marca,p.subcategoria,p.codigo_barras].join(' '));
+  for(const [re,extra] of APELIDOS_BUSCA)if(re.test(t))t+=' '+extra;
+  return t+' '+chaveBusca(t);
+}
 function $(id){return document.getElementById(id);}
 function uid(){return (crypto.randomUUID?crypto.randomUUID():'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return(c==='x'?r:(r&3|8)).toString(16);}));}
 function minutos(d){const m=Math.floor((Date.now()-new Date(d).getTime())/60000);if(m<1)return'agora';if(m<60)return m+' min';const h=Math.floor(m/60);return h<24?h+'h'+String(m%60).padStart(2,'0'):Math.floor(h/24)+'d';}
@@ -586,7 +605,7 @@ async function carregarProdutos(silencioso){
     if(pr.error)throw pr.error;
     S.prods=(pr.data||[]).map(p=>{
       p.variacoes=(p.variacoes||[]).filter(v=>v.ativo).sort((a,b)=>(a.ordem||0)-(b.ordem||0));
-      p._busca=norm([p.codigo,p.nome,p.marca,p.subcategoria,p.codigo_barras].join(' '));
+      p._busca=textoBusca(p);
       return p;
     }).sort((a,b)=>norm(a.nome).localeCompare(norm(b.nome)));
     S.prodById=new Map(S.prods.map(p=>[p.id,p]));
@@ -684,7 +703,9 @@ function itensVisiveis(){
   if(S.catSel==='servicos'&&!termos.length)return SERVICOS.map(s=>({tipo:'s',s}));
   let lista=S.prods;
   if(termos.length){
-    lista=lista.filter(p=>termos.every(t=>p._busca.includes(t)));
+    lista=lista.filter(p=>termos.every(t=>p._busca.includes(t)||p._busca.includes(chaveBusca(t))));
+    // com estoque primeiro (dose e garrafa juntas), zerados no fim
+    lista=[...lista.filter(p=>(Number(p.estoque)||0)>0||(p.variacoes||[]).some(v=>(Number(v.estoque)||0)>0)),...lista.filter(p=>!((Number(p.estoque)||0)>0||(p.variacoes||[]).some(v=>(Number(v.estoque)||0)>0)))];
     const serv=SERVICOS.filter(s=>termos.every(t=>norm(s.nome+' '+s.grupo).includes(t)));
     return [...serv.map(s=>({tipo:'s',s})),...lista.slice(0,200).map(p=>({tipo:'p',p}))];
   }
