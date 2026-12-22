@@ -443,6 +443,7 @@ const S = {
   balcao:null,
   comandas:{},            // id -> ticket
   salvando:new Map(),     // id -> timeout (debounce do salvamento)
+  pagVer:0,               // muda a cada pagamento parcial/estorno (evita a sincronização apagar o recém-feito)
   online:true,
   pix:{chave:'',nome:'',cidade:''},
   taxaPadrao:10,
@@ -643,6 +644,7 @@ async function gravarComanda(id){
 async function sincronizarComandas(manual){
   // Primeiro sobe o que ficou pendente (internet caiu).
   for(const t of Object.values(S.comandas)){if(t._pendente)await gravarComanda(t.id);}
+  const pagVer=S.pagVer;
   const {data,error}=await sb.from('pdv_comandas').select('*').eq('status','aberta').order('aberta_em');
   if(error){setOnline(false);if(manual)toast('Sem conexão com o servidor','red');return;}
   setOnline(true);
@@ -651,7 +653,12 @@ async function sincronizarComandas(manual){
     const local=S.comandas[r.id];
     // Mantém a versão local se ela tem alteração ainda não gravada.
     if(local&&(S.salvando.has(r.id)||local._pendente))novas[r.id]=local;
-    else novas[r.id]=comandaDoBanco(r);
+    else{
+      novas[r.id]=comandaDoBanco(r);
+      // Pagamento registrado enquanto a leitura estava a caminho: a cópia do
+      // banco ainda não tem ele — mantém a lista local até a próxima leitura.
+      if(local&&S.pagVer!==pagVer)novas[r.id].pagamentos=local.pagamentos;
+    }
   }
   // Comanda local que ainda não subiu (criada offline) continua.
   for(const t of Object.values(S.comandas)){if(t._pendente&&!novas[t.id])novas[t.id]=t;}
@@ -1093,7 +1100,9 @@ function abrirParcial(){
       if(!confirm('Estornar '+fmt(p.valor)+' ('+(NOMES_FORMA[p.forma]||p.forma)+')? Devolva o valor ao cliente. Precisa do PIN do gerente.'))return;
       if(p.id){
         const pin=await pedirPin('PIN do gerente','Estornar '+fmt(p.valor));if(!pin)return;
+        S.pagVer++;
         const {error}=await sb.rpc('pdv_pagamento_estornar',{p_operador:S.operador.id,p_pagamento:p.id,p_pin_gerente:pin,p_motivo:'estornado no PDV'});
+        S.pagVer++;
         if(error){toast(msgErro(error),'red');return;}
       }
       t.pagamentos.splice(t.pagamentos.indexOf(p),1);salvarTicket(t,{imediato:true});render();renderTicket();toast('Pagamento estornado');
@@ -1110,8 +1119,9 @@ function abrirParcial(){
     if(v>=x.restante){toast('Esse valor quita a conta — use o botão de finalizar','red');return;}
     btn.disabled=true;
     if(S.salvando.has(t.id)||t._pendente){clearTimeout(S.salvando.get(t.id));await gravarComanda(t.id);}
+    S.pagVer++;
     const {data,error}=await sb.rpc('pdv_pagamento_parcial',{p_operador:S.operador.id,p_comanda:t.id,p_forma:forma,p_valor:v});
-    btn.disabled=false;
+    S.pagVer++;btn.disabled=false;
     if(error){toast(msgErro(error),'red');return;}
     t.pagamentos.push({id:data.id,valor:v,forma,ts:Date.now()});salvarTicket(t,{imediato:true});
     ov.querySelector('#ppVal').value='';render();renderTicket();toast(fmt(v)+' recebido no '+NOMES_FORMA[forma],'green');
@@ -1255,6 +1265,20 @@ async function finalizarVenda(t,forma,nome,whats,pinGerente){
   };
   // Garante que a comanda está gravada antes de fechar.
   if(!ext&&!ehBalcao&&(S.salvando.has(t.id)||t._pendente)){clearTimeout(S.salvando.get(t.id));await gravarComanda(t.id);}
+  // Confere os pagamentos parciais com o servidor (fonte da verdade) antes de
+  // cobrar: se a tela estiver desatualizada, o valor a receber estaria errado.
+  if(!ext&&!ehBalcao){
+    const {data:cm,error:ce}=await sb.from('pdv_comandas').select('pagamentos').eq('id',t.id).maybeSingle();
+    if(!ce&&cm){
+      const srv=(cm.pagamentos||[]).map(p=>({id:p.id,valor:Number(p.valor),forma:p.forma,ts:p.ts}));
+      const soma=a=>r2(a.reduce((s,p)=>s+Number(p.valor||0),0));
+      if(soma(srv)!==soma(t.pagamentos)){
+        t.pagamentos=srv;lsSet(LS.comandasCache,S.comandas);renderTicket();
+        const y=totais(t,forma);
+        return{ok:false,erro:`Os pagamentos parciais desta comanda estavam desatualizados na tela. Já pago: ${fmt(y.pago)} · falta receber ${fmt(y.restante)}. Volte e finalize de novo com o valor certo.`};
+      }
+    }
+  }
   const {data,error}=await sb.rpc('pdv_finalizar_venda',{p:payload});
   if(error){
     console.warn('Venda:',error);
