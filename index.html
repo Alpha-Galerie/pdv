@@ -122,6 +122,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 .it .n{font-size:13px;font-weight:600;line-height:1.3}
 .it .n small{display:block;color:var(--dim);font-weight:500;font-size:11px}
 .it .n .avulso{color:var(--orange)}
+.rod{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 12px;margin-top:6px;background:rgba(255,255,255,.05);border-radius:8px;font-size:11.5px;font-weight:700;color:var(--gold,#d4b06a);letter-spacing:.02em}
+.rod b{color:var(--text,#fff);font-size:12px}
 .it .n .hist{display:block;color:var(--dim);font-weight:500;font-size:10.5px;line-height:1.35;margin-top:2px}
 .it .n .hist i{font-style:normal;color:var(--red)}
 .qty{display:flex;align-items:center;gap:2px}
@@ -759,6 +761,10 @@ function registrarHist(it,q){
   if(u&&u.op===op&&Math.sign(u.q)===Math.sign(q)&&agora-new Date(u.ts)<120000)u.q+=q;
   else it.hist.push({q,ts:agora.toISOString(),op});
 }
+function dataDia(ts){const d=new Date(ts),h=new Date();const ont=new Date(h);ont.setDate(h.getDate()-1);
+  const dd=d.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'});
+  return d.toDateString()===h.toDateString()?'Hoje '+dd:d.toDateString()===ont.toDateString()?'Ontem '+dd:d.toLocaleDateString('pt-BR',{weekday:'short'}).replace('.','')+' '+dd;}
+function horaDe(ts){return new Date(ts).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});}
 function dataHora(ts){const d=new Date(ts);return d.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});}
 // Linhas do histórico para mostrar/imprimir. Itens lançados antes do histórico
 // existir aparecem como "sem data".
@@ -771,25 +777,26 @@ function linhasHist(i){
 }
 // Agrupa os lançamentos da comanda em "pedidos" (rodadas), como no sistema
 // antigo: um pedido novo começa quando passam 10 min sem lançar ou muda o operador.
+function inicioLinha(i){const h=Array.isArray(i.hist)?i.hist.find(x=>x.q>0):null;return h?h.ts:null;}
 function pedidosDaComanda(t){
-  const ent=[],antigos=[];
-  for(const i of t.itens){
-    const h=Array.isArray(i.hist)?i.hist:[];const soma=h.reduce((s,x)=>s+x.q,0);
-    if(i.qtd-soma>0)antigos.push({i,q:i.qtd-soma});
-    for(const x of h)ent.push({i,q:x.q,ts:x.ts,op:x.op||''});
+  const ls=t.itens.map((i,ix)=>({i,ix,ts:inicioLinha(i),op:(Array.isArray(i.hist)&&i.hist[0]&&i.hist[0].op)||''}));
+  ls.sort((a,b)=>(a.ts?new Date(a.ts).getTime():-1)-(b.ts?new Date(b.ts).getTime():-1)||a.ix-b.ix);
+  const peds=[];let cur=null,ult=null;
+  for(const l of ls){
+    const tm=l.ts?new Date(l.ts).getTime():null;
+    const novo=!cur||(tm===null)!==(cur.ts===null)||(tm!==null&&(tm-ult>600000||l.op!==cur.op||new Date(tm).toDateString()!==new Date(cur.ts).toDateString()));
+    if(novo){cur={ts:l.ts,op:l.op,linhas:[],total:0};peds.push(cur);}
+    if(tm!==null)ult=tm;
+    cur.linhas.push({i:l.i,q:l.i.qtd});cur.total=r2(cur.total+l.i.qtd*l.i.pv);
   }
-  ent.sort((a,b)=>new Date(a.ts)-new Date(b.ts));
-  const peds=[];let cur=null,ult=0;
-  for(const e of ent){
-    const tm=new Date(e.ts).getTime();
-    if(!cur||tm-ult>600000||e.op!==cur.op){cur={ts:e.ts,op:e.op,linhas:[],total:0};peds.push(cur);}
-    ult=tm;
-    const l=cur.linhas.find(x=>x.i===e.i&&Math.sign(x.q)===Math.sign(e.q));
-    if(l)l.q+=e.q;else cur.linhas.push({i:e.i,q:e.q});
-    cur.total=r2(cur.total+e.q*e.i.pv);
-  }
-  if(antigos.length)peds.unshift({ts:null,op:'',linhas:antigos,total:r2(antigos.reduce((s,a)=>s+a.q*a.i.pv,0))});
   return peds;
+}
+// Linha "aberta": lançada há menos de 10 min pelo mesmo operador. Só nela um
+// novo toque soma na quantidade; depois disso o item entra numa linha nova,
+// para a comanda mostrar o que o cliente pegou em cada dia/rodada.
+function linhaAberta(i){
+  const h=Array.isArray(i.hist)?i.hist:[];const u=h[h.length-1];
+  return !!u&&(Date.now()-new Date(u.ts).getTime()<600000)&&u.op===(S.operador?S.operador.nome:'');
 }
 function verHistorico(){
   const t=ticketAtual();if(!t)return;
@@ -813,8 +820,10 @@ function adicionar(p,v,qtd=1,silencioso=false){
     evento('venda_estoque_zerado',null,{nome:p.nome+(v?' · '+v.nome:''),estoque:est||0,qtd:jaNoTicket+qtd});
   }
   const {pv,pc,pi}=precosDe(p,v);
-  const key='p'+p.id+'-'+(v?v.id:'');
-  const ex=t.itens.find(i=>i.key===key);
+  const base='p'+p.id+'-'+(v?v.id:'');
+  const comanda=S.alvo!=='balcao';
+  const ex=comanda?[...t.itens].reverse().find(i=>i.key.split('~')[0]===base&&linhaAberta(i)):t.itens.find(i=>i.key===base);
+  const key=ex?ex.key:(comanda?base+'~'+Date.now().toString(36):base);
   let it=ex;
   if(ex)ex.qtd+=qtd;
   else{it={key,produto_id:p.id,variacao_id:v?v.id:null,codigo:p.codigo||'',nome:p.nome,variacao:v?v.nome:'',pv,pc,pi,qtd,hist:[]};t.itens.push(it);}
@@ -840,6 +849,13 @@ function alterarQtd(key,d){
     const est=v?Number(v.estoque):Number(p?.estoque);
     if(p&&it.qtd+d>(Number(est)||0)&&!confirm(`O sistema tem ${est||0} de “${it.nome}”. Lançar mesmo assim?`))return;
   }
+  if(d>0&&S.alvo!=='balcao'&&!linhaAberta(it)){
+    const nv={...it,key:it.key.split('~')[0]+'~'+Date.now().toString(36),qtd:0,hist:[]};
+    const outra=[...t.itens].reverse().find(i=>i.key.split('~')[0]===nv.key.split('~')[0]&&linhaAberta(i));
+    const alvo=outra||nv;if(!outra)t.itens.push(nv);
+    alvo.qtd+=d;registrarHist(alvo,d);ultimoKey=alvo.key;
+    salvarTicket(t);renderTicket();renderGrid();return;
+  }
   it.qtd+=d;registrarHist(it,d);
   if(d<0)evento(it.qtd<=0?'item_removido':'qtd_reduzida',it.pv*-d,{nome:it.nome+(it.variacao?' · '+it.variacao:''),qtd:it.qtd-d,para:Math.max(0,it.qtd)});
   if(it.qtd<=0)t.itens=t.itens.filter(i=>i!==it);
@@ -861,12 +877,16 @@ function renderTicket(){
   const noCartao=verForma(t)==='cartao';
   const tp=totais(t,'pix'), tcc=totais(t,'cartao');
   const tv=noCartao?tcc:tp, tc=noCartao?tp:tcc;
-  const itensHtml=t.itens.length?t.itens.map(i=>`
+  const linhaHtml=i=>`
     <div class="it ${i.key===ultimoKey?'novo':''}">
-      <div class="n">${esc(i.nome)}${i.variacao?' · '+esc(i.variacao):''}<small>${i.codigo?esc(i.codigo)+' · ':''}${fmt(i.pv)}${i.pc!==i.pv?' (cartão '+fmt(i.pc)+')':''}${i.avulso?' · <span class="avulso">avulso</span>':''}${i.servico?' · serviço':''}</small>${ehBalcao?'':`<span class="hist">${linhasHist(i).map(l=>l.neg?`<i>${esc(l.txt)}</i>`:esc(l.txt)).join('<br>')}</span>`}</div>
+      <div class="n">${esc(i.nome)}${i.variacao?' · '+esc(i.variacao):''}<small>${i.codigo?esc(i.codigo)+' · ':''}${fmt(i.pv)}${i.pc!==i.pv?' (cartão '+fmt(i.pc)+')':''}${i.avulso?' · <span class="avulso">avulso</span>':''}${i.servico?' · serviço':''}</small>${!ehBalcao&&Array.isArray(i.hist)&&i.hist.some(x=>x.q<0)?`<span class="hist">${linhasHist(i).map(l=>l.neg?`<i>${esc(l.txt)}</i>`:esc(l.txt)).join('<br>')}</span>`:''}</div>
       <div class="qty"><button data-q="${esc(i.key)}" data-d="-1">−</button><span>${i.qtd}</span><button data-q="${esc(i.key)}" data-d="1">+</button></div>
       <div class="v">${fmt((noCartao?i.pc:i.pv)*i.qtd)}</div>
-    </div>`).join(''):`<div class="tk-vazio"><span class="ico">🧺</span>Sem produtos<br>Toque num produto, busque pelo nome<br>ou bipe o código.</div>`;
+    </div>`;
+  const itensHtml=t.itens.length?(ehBalcao?t.itens.map(linhaHtml).join(''):pedidosDaComanda(t).map(p=>{
+      const sub=r2(p.linhas.reduce((s,l)=>s+(noCartao?l.i.pc:l.i.pv)*l.i.qtd,0));
+      return `<div class="rod"><span>📅 ${p.ts?dataDia(p.ts)+' · '+horaDe(p.ts)+(p.op?' · '+esc(p.op.split(' ')[0]):''):'Sem data (lançado antes)'}</span><b>${fmt(sub)}</b></div>`+p.linhas.map(l=>linhaHtml(l.i)).join('');
+    }).join('')):`<div class="tk-vazio"><span class="ico">🧺</span>Sem produtos<br>Toque num produto, busque pelo nome<br>ou bipe o código.</div>`;
   ultimoKey=null;
   el.innerHTML=`
     <div class="tk-bar" onclick="$('ticket').classList.toggle('aberto')"><span>🧾 ${tv.qtd} ${tv.qtd===1?'item':'itens'} · ver a conta ▲</span><b>${fmt(tv.pago?tv.restante:tv.total)}</b></div>
