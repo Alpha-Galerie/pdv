@@ -122,6 +122,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 .it .n{font-size:13px;font-weight:600;line-height:1.3}
 .it .n small{display:block;color:var(--dim);font-weight:500;font-size:11px}
 .it .n .avulso{color:var(--orange)}
+.it .n .hist{display:block;color:var(--dim);font-weight:500;font-size:10.5px;line-height:1.35;margin-top:2px}
+.it .n .hist i{font-style:normal;color:var(--red)}
 .qty{display:flex;align-items:center;gap:2px}
 .qty button{width:30px;height:30px;border-radius:7px;background:var(--bg3);border:1px solid var(--line2);font-size:17px;font-weight:700;line-height:1}
 .qty button:hover{border-color:var(--gold)}
@@ -747,6 +749,61 @@ function clicarProduto(id){
   if(p.variacoes.length){abrirVariacoes(p);return;}
   adicionar(p,null);
 }
+// Histórico de cada item da comanda: quando foi lançado, quantos e por quem.
+// Toques seguidos do mesmo operador em menos de 2 minutos viram uma linha só.
+function registrarHist(it,q){
+  if(!q)return;
+  if(!Array.isArray(it.hist))it.hist=[];
+  const agora=new Date(),op=S.operador?S.operador.nome:'';
+  const u=it.hist[it.hist.length-1];
+  if(u&&u.op===op&&Math.sign(u.q)===Math.sign(q)&&agora-new Date(u.ts)<120000)u.q+=q;
+  else it.hist.push({q,ts:agora.toISOString(),op});
+}
+function dataHora(ts){const d=new Date(ts);return d.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});}
+// Linhas do histórico para mostrar/imprimir. Itens lançados antes do histórico
+// existir aparecem como "sem data".
+function linhasHist(i){
+  const h=Array.isArray(i.hist)?i.hist:[];
+  const soma=h.reduce((s,x)=>s+x.q,0);
+  const out=h.map(x=>({txt:dataHora(x.ts)+' · '+(x.q>0?'+':'−')+Math.abs(x.q)+(x.op?' · '+x.op.split(' ')[0]:''),neg:x.q<0}));
+  if(i.qtd-soma>0)out.unshift({txt:'+'+(i.qtd-soma)+' sem data',neg:false});
+  return out;
+}
+// Agrupa os lançamentos da comanda em "pedidos" (rodadas), como no sistema
+// antigo: um pedido novo começa quando passam 10 min sem lançar ou muda o operador.
+function pedidosDaComanda(t){
+  const ent=[],antigos=[];
+  for(const i of t.itens){
+    const h=Array.isArray(i.hist)?i.hist:[];const soma=h.reduce((s,x)=>s+x.q,0);
+    if(i.qtd-soma>0)antigos.push({i,q:i.qtd-soma});
+    for(const x of h)ent.push({i,q:x.q,ts:x.ts,op:x.op||''});
+  }
+  ent.sort((a,b)=>new Date(a.ts)-new Date(b.ts));
+  const peds=[];let cur=null,ult=0;
+  for(const e of ent){
+    const tm=new Date(e.ts).getTime();
+    if(!cur||tm-ult>600000||e.op!==cur.op){cur={ts:e.ts,op:e.op,linhas:[],total:0};peds.push(cur);}
+    ult=tm;
+    const l=cur.linhas.find(x=>x.i===e.i&&Math.sign(x.q)===Math.sign(e.q));
+    if(l)l.q+=e.q;else cur.linhas.push({i:e.i,q:e.q});
+    cur.total=r2(cur.total+e.q*e.i.pv);
+  }
+  if(antigos.length)peds.unshift({ts:null,op:'',linhas:antigos,total:r2(antigos.reduce((s,a)=>s+a.q*a.i.pv,0))});
+  return peds;
+}
+function verHistorico(){
+  const t=ticketAtual();if(!t)return;
+  const peds=pedidosDaComanda(t);
+  const nm=i=>esc(i.nome)+(i.variacao?' · '+esc(i.variacao):'');
+  modal(hd('Histórico · '+esc(t.nome))+`<div class="md-bd" style="max-height:70vh;overflow:auto">
+    ${peds.length?peds.map((p,k)=>`<div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px">
+      <div style="display:flex;justify-content:space-between;font-weight:700"><span>Pedido ${k+1}</span><span>${fmt(p.total)}</span></div>
+      <div style="font-size:12px;color:var(--dim);margin-bottom:6px">${p.ts?'Feito por '+esc(p.op||'—')+' · '+dataHora(p.ts):'Lançado antes do histórico (sem data)'}</div>
+      ${p.linhas.map(l=>`<div style="display:flex;justify-content:space-between;font-size:13px;${l.q<0?'color:var(--red)':''}"><span>${l.q<0?'Removido ':''}${Math.abs(l.q)}x ${nm(l.i)}</span><span>${fmt(l.q*l.i.pv)}</span></div>`).join('')}
+    </div>`).join(''):'<div class="aviso info">Nenhum item lançado.</div>'}
+    <div style="font-size:12px;color:var(--dim)">Comanda aberta em ${dataHora(t.aberta_em)}.</div>
+  </div><div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Fechar</button><button class="b-ok" onclick="fecharModalTopo();imprimirConta()">🖨 Imprimir com histórico</button></div>`);
+}
 function adicionar(p,v,qtd=1,silencioso=false){
   const t=ticketAtual();
   const est=v?Number(v.estoque):Number(p.estoque);
@@ -758,8 +815,10 @@ function adicionar(p,v,qtd=1,silencioso=false){
   const {pv,pc,pi}=precosDe(p,v);
   const key='p'+p.id+'-'+(v?v.id:'');
   const ex=t.itens.find(i=>i.key===key);
+  let it=ex;
   if(ex)ex.qtd+=qtd;
-  else t.itens.push({key,produto_id:p.id,variacao_id:v?v.id:null,codigo:p.codigo||'',nome:p.nome,variacao:v?v.nome:'',pv,pc,pi,qtd});
+  else{it={key,produto_id:p.id,variacao_id:v?v.id:null,codigo:p.codigo||'',nome:p.nome,variacao:v?v.nome:'',pv,pc,pi,qtd,hist:[]};t.itens.push(it);}
+  registrarHist(it,qtd);
   ultimoKey=key;
   salvarTicket(t);renderTicket();renderGrid();
   toast('+ '+p.nome+(v?' · '+v.nome:''),'green');
@@ -768,7 +827,9 @@ function adicionarServico(id){
   const s=SERVICOS.find(x=>x.id===id);if(!s)return;
   const t=ticketAtual();const key='s-'+s.nome;
   const ex=t.itens.find(i=>i.key===key);
-  if(ex)ex.qtd++;else t.itens.push({key,produto_id:null,variacao_id:null,codigo:'',nome:s.nome,variacao:'',pv:s.preco,pc:s.preco,qtd:1,servico:true});
+  let it=ex;
+  if(ex)ex.qtd++;else{it={key,produto_id:null,variacao_id:null,codigo:'',nome:s.nome,variacao:'',pv:s.preco,pc:s.preco,qtd:1,servico:true,hist:[]};t.itens.push(it);}
+  registrarHist(it,1);
   ultimoKey=key;salvarTicket(t);renderTicket();toast('+ '+s.nome,'green');
 }
 let ultimoKey=null;
@@ -779,7 +840,7 @@ function alterarQtd(key,d){
     const est=v?Number(v.estoque):Number(p?.estoque);
     if(p&&it.qtd+d>(Number(est)||0)&&!confirm(`O sistema tem ${est||0} de “${it.nome}”. Lançar mesmo assim?`))return;
   }
-  it.qtd+=d;
+  it.qtd+=d;registrarHist(it,d);
   if(d<0)evento(it.qtd<=0?'item_removido':'qtd_reduzida',it.pv*-d,{nome:it.nome+(it.variacao?' · '+it.variacao:''),qtd:it.qtd-d,para:Math.max(0,it.qtd)});
   if(it.qtd<=0)t.itens=t.itens.filter(i=>i!==it);
   salvarTicket(t);renderTicket();renderGrid();
@@ -802,7 +863,7 @@ function renderTicket(){
   const tv=noCartao?tcc:tp, tc=noCartao?tp:tcc;
   const itensHtml=t.itens.length?t.itens.map(i=>`
     <div class="it ${i.key===ultimoKey?'novo':''}">
-      <div class="n">${esc(i.nome)}${i.variacao?' · '+esc(i.variacao):''}<small>${i.codigo?esc(i.codigo)+' · ':''}${fmt(i.pv)}${i.pc!==i.pv?' (cartão '+fmt(i.pc)+')':''}${i.avulso?' · <span class="avulso">avulso</span>':''}${i.servico?' · serviço':''}</small></div>
+      <div class="n">${esc(i.nome)}${i.variacao?' · '+esc(i.variacao):''}<small>${i.codigo?esc(i.codigo)+' · ':''}${fmt(i.pv)}${i.pc!==i.pv?' (cartão '+fmt(i.pc)+')':''}${i.avulso?' · <span class="avulso">avulso</span>':''}${i.servico?' · serviço':''}</small>${ehBalcao?'':`<span class="hist">${linhasHist(i).map(l=>l.neg?`<i>${esc(l.txt)}</i>`:esc(l.txt)).join('<br>')}</span>`}</div>
       <div class="qty"><button data-q="${esc(i.key)}" data-d="-1">−</button><span>${i.qtd}</span><button data-q="${esc(i.key)}" data-d="1">+</button></div>
       <div class="v">${fmt((noCartao?i.pc:i.pv)*i.qtd)}</div>
     </div>`).join(''):`<div class="tk-vazio"><span class="ico">🧺</span>Sem produtos<br>Toque num produto, busque pelo nome<br>ou bipe o código.</div>`;
@@ -835,7 +896,7 @@ function renderTicket(){
       <div class="acoes">
         ${ehBalcao
           ?`<button class="abrir" onclick="abrirComanda()">${t.itens.length?'Passar p/ comanda':'Abrir comanda'} (F3)</button>${t.itens.length?'<button onclick="abrirSaida()" title="Dar baixa sem vender: pagar fornecedor, consumo, perda">⬆ Saída s/ venda</button><button onclick="limparBalcao()">Limpar</button>':''}`
-          :`<button onclick="abrirParcial()">Pagto. parcial</button><button onclick="imprimirConta()">🖨 Conta</button><button onclick="cancelarComanda()" style="color:var(--red)">Cancelar</button>`}
+          :`<button onclick="abrirParcial()">Pagto. parcial</button><button onclick="verHistorico()">🕒 Histórico</button><button onclick="imprimirConta()">🖨 Conta</button><button onclick="cancelarComanda()" style="color:var(--red)">Cancelar</button>`}
       </div>
     </div>`;
   const box=$('tkItens');if(box)box.scrollTop=box.scrollHeight;
@@ -945,7 +1006,7 @@ function abrirAvulso(){
     const nome=ov.querySelector('#avNome').value.trim(),preco=r2(lerMoeda(ov.querySelector('#avPreco').value)||0),qtd=Math.max(1,parseInt(ov.querySelector('#avQtd').value)||1);
     if(!nome||preco<=0){toast('Preencha descrição e preço','red');return;}
     const t=ticketAtual();const key='a'+Date.now();
-    t.itens.push({key,produto_id:null,variacao_id:null,codigo:'',nome,variacao:'',pv:preco,pc:preco,qtd,avulso:true});
+    const it={key,produto_id:null,variacao_id:null,codigo:'',nome,variacao:'',pv:preco,pc:preco,qtd,avulso:true,hist:[]};registrarHist(it,qtd);t.itens.push(it);
     ultimoKey=key;evento('item_avulso',preco*qtd,{nome,qtd});salvarTicket(t);ov._fechar();renderTicket();
   };
   ov.querySelector('#avOk').onclick=ok;
@@ -975,7 +1036,7 @@ function abrirRecebimento(){
     const nome=ov.querySelector('#rcNome').value.trim();
     const t=novoTicket(nome||'Recebimento',0);
     t._externo=true;t.cliente=nome;
-    t.itens.push({key:'r'+Date.now(),produto_id:null,variacao_id:null,codigo:'',nome:'RECEBIMENTO DE FIADO / DIFERENÇA'+(nome?' · '+nome:''),variacao:'',pv:v,pc:v,qtd:1,avulso:true});
+    t.itens.push({key:'r'+Date.now(),produto_id:null,variacao_id:null,codigo:'',nome:'RECEBIMENTO DE FIADO / DIFERENÇA'+(nome?' · '+nome:''),variacao:'',pv:v,pc:v,qtd:1,avulso:true,hist:[{q:1,ts:new Date().toISOString(),op:S.operador?S.operador.nome:''}]});
     ov._fechar();evento('fiado_recebido',v,{nome,forma:b.dataset.f});
     abrirFinalizar(b.dataset.f,t);
   });
@@ -1386,7 +1447,9 @@ function imprimirConta(){
   const v=totais(t,'pix'),c=totais(t,'cartao');
   $('impressao').innerHTML=`<div style="text-align:center;font-weight:bold;font-size:15px">CLUB ALPHA</div><div style="text-align:center">conferência de conta — não é documento fiscal</div><hr>
     <div>${esc(S.alvo==='balcao'?'Balcão':t.nome)} · ${new Date().toLocaleString('pt-BR')}</div><hr>
-    ${t.itens.map(i=>`<div>${i.qtd}x ${esc(i.nome)}${i.variacao?' '+esc(i.variacao):''}</div><div style="text-align:right">${fmt(i.pv*i.qtd)}</div>`).join('')}<hr>
+    ${S.alvo==='balcao'
+      ?t.itens.map(i=>`<div>${i.qtd}x ${esc(i.nome)}${i.variacao?' '+esc(i.variacao):''}</div><div style="text-align:right">${fmt(i.pv*i.qtd)}</div>`).join('')
+      :pedidosDaComanda(t).map((p,k)=>`<div style="font-weight:bold;margin-top:4px">Pedido ${k+1} · ${p.ts?dataHora(p.ts)+(p.op?' · '+esc(p.op.split(' ')[0]):''):'sem data'}</div>${p.linhas.map(l=>`<div style="display:flex;justify-content:space-between"><span>${l.q<0?'(removido) ':''}${Math.abs(l.q)}x ${esc(l.i.nome)}${l.i.variacao?' '+esc(l.i.variacao):''}</span><span>${fmt(l.q*l.i.pv)}</span></div>`).join('')}<div style="text-align:right;font-size:11px">subtotal ${fmt(p.total)}</div>`).join('')}<hr>
     <div>Subtotal: ${fmt(v.sub)}</div>${v.taxa?`<div>Taxa serviço ${taxaRot(t)}: ${fmt(v.taxa)}</div>`:''}${v.desconto?`<div>Desconto: -${fmt(v.desconto)}</div>`:''}${v.pago?`<div>Já pago: -${fmt(v.pago)}</div>`:''}
     <div style="font-size:15px;font-weight:bold">TOTAL PIX/DINHEIRO: ${fmt(v.pago?v.restante:v.total)}</div>${c.total!==v.total?`<div>No cartão: ${fmt(c.pago?c.restante:c.total)}</div>`:''}<hr><div style="text-align:center">obrigado!</div>`;
   window.print();
