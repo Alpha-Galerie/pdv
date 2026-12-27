@@ -903,6 +903,7 @@ function renderTicket(){
       <div class="ln desc"><button class="lk" onclick="abrirDesconto()">Desconto</button><b>${tv.desconto?'− '+fmt(tv.desconto):fmt(0)}</b></div>
       <div class="ln"><button class="lk" onclick="abrirTaxa()">Tx. serviço / acréscimo ${t.taxa?taxaRot(t):'(R$ ou %)'}</button><b>${fmt(tv.taxa)}</b></div>
       ${tv.pago?`<div class="ln pago"><button class="lk" onclick="abrirParcial()" style="color:var(--green)">Já pago</button><b>− ${fmt(tv.pago)}</b></div>`:''}
+      ${tv.pago>tv.total+0.005?`<div class="aviso" style="margin:6px 0">Pagamento a mais: ${fmt(r2(tv.pago-tv.total))}. Toque em <b>Pagto. parcial</b> e estorne o excesso para conseguir fechar a comanda.</div>`:''}
       <div class="ver-seg"><button class="${noCartao?'':'on'}" onclick="mudarVer('vista')">◆ Pix / dinheiro</button><button class="${noCartao?'on':''}" onclick="mudarVer('cartao')">▣ Crédito / débito</button></div>
       <div class="total-box ${noCartao?'car':''}"><div class="l">${tv.pago?'FALTA':'TOTAL'}<small>${noCartao?'no cartão (crédito/débito)':'Pix ou dinheiro'}</small></div><div class="t">${fmt(tv.pago?tv.restante:tv.total)}</div></div>
       <div class="cartao-ln">${tc.total!==tv.total?`${noCartao?'no Pix/dinheiro':'no cartão'}: <b>${fmt(tc.pago?tc.restante:tc.total)}</b>`:'&nbsp;'}</div>
@@ -1197,7 +1198,17 @@ function abrirParcial(){
     if(btn.disabled)return;
     const v=r2(lerMoeda(ov.querySelector('#ppVal').value)||0);if(v<=0){toast('Informe o valor','red');return;}
     const x=totais(t,forma);
-    if(v>=x.restante){toast('Esse valor quita a conta — use o botão de finalizar','red');return;}
+    // Valor que quita a conta: em vez de travar, segue direto para a
+    // finalização na mesma forma (fecha a comanda, gera o pedido e baixa o
+    // estoque). No dinheiro, um valor maior vira o "recebido" e o troco é calculado.
+    if(v>=x.restante-0.005){
+      if(x.restante<=0){toast('Esta conta já está paga. Toque em '+NOMES_FORMA[forma].toUpperCase()+' lá embaixo para fechar a comanda','red');return;}
+      if(v>x.restante+0.005&&forma!=='dinheiro'){toast('Falta só '+fmt(x.restante)+'. Digite esse valor para fechar a conta no '+NOMES_FORMA[forma],'red');return;}
+      ov._fechar();
+      abrirFinalizar(forma);
+      if(forma==='dinheiro'){const rec=document.querySelector('#fzRec');if(rec){setMoeda(rec,v);rec.dispatchEvent(new Event('input'));}}
+      return;
+    }
     btn.disabled=true;
     if(S.salvando.has(t.id)||t._pendente){clearTimeout(S.salvando.get(t.id));await gravarComanda(t.id);}
     S.pagVer++;
@@ -1243,6 +1254,7 @@ function abrirFinalizar(forma,tExt){
   if(forma==='ifood'&&(tExt||S.alvo!=='balcao'||t.pagamentos.length)){toast('Pedido iFood se lança no balcão, sem comanda','red');return;}
   if(!tExt&&forma!=='ifood'){t.ver=ehCartao(forma)?'cartao':'vista';renderTicket();transmitirCliente();}
   const x=totais(t,forma);
+  if(x.pago>x.total+0.005){toast('Já recebido '+fmt(x.pago)+', mais que o total de '+fmt(x.total)+'. Estorne o excesso em Pagto. parcial e finalize de novo','red');return;}
   if(!t.numeroPendente)t.numeroPendente='PDV'+Date.now().toString().slice(-10);
   const valor=x.restante;
   const ov=modal(hd(`Finalizar no ${NOMES_FORMA[forma]}`)+`
