@@ -184,6 +184,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--gold)}
 .b-ok:disabled{opacity:.5;cursor:wait}
 .b-ok.pix{background:var(--green)}.b-ok.car{background:var(--blue)}.b-ok.din{background:var(--orange)}.b-ok.ifd{background:#ea1d2c;color:#fff}
 .pay-ifood{width:100%;margin-top:8px;background:#ea1d2c;color:#fff;font-weight:800;font-size:13px;letter-spacing:.04em;padding:11px;border-radius:8px}
+.pay-div{width:100%;margin-top:8px;background:var(--bg3);border:1px solid var(--gold);color:var(--gold);font-weight:800;font-size:13px;letter-spacing:.04em;padding:11px;border-radius:8px}
+.pay-div:disabled{opacity:.4;cursor:not-allowed}
 .pay-ifood:disabled{opacity:.4;cursor:not-allowed}
 .b-red{background:transparent;border:1px solid var(--red)!important;color:var(--red)}
 .fld{margin-bottom:14px}
@@ -913,6 +915,7 @@ function renderTicket(){
         <button class="deb" ${t.itens.length?'':'disabled'} onclick="abrirFinalizar('debito')">▣ DÉBITO<kbd>F10</kbd></button>
         <button class="cre" ${t.itens.length?'':'disabled'} onclick="abrirFinalizar('credito')">▣ CRÉDITO<kbd>F11</kbd></button>
       </div>
+      <button class="pay-div" ${t.itens.length?'':'disabled'} onclick="abrirParcial()" title="Receber em duas ou mais partes: metade no Pix e metade no cartão, cada um paga o seu…">➗ DIVIDIR PAGAMENTO</button>
       ${ehBalcao?`<button class="pay-ifood" ${t.itens.length?'':'disabled'} onclick="abrirFinalizar('ifood')" title="Lançar pedido que chegou pelo iFood: baixa o estoque e fica fora da gaveta">🛵 PEDIDO IFOOD · ${fmt(totais(t,'ifood').total)}</button>`:''}
       <div class="acoes">
         ${ehBalcao
@@ -1161,19 +1164,31 @@ function abrirTaxa(){
 }
 // Pagamento parcial: o cliente paga uma parte agora (ex.: dividir a conta).
 // O valor entra no caixa na hora (pdv_pagamentos); tirar exige gerente.
+// No balcão, a venda só vira comanda quando a primeira parte é registrada
+// (o parcial precisa de uma comanda para se prender); fechar antes não muda nada.
+function balcaoViraComanda(){
+  const t=S.balcao;
+  t.id=uid();t.nome='Balcão '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
+  t.aberta_em=new Date().toISOString();t.aberta_por=S.user.email;t._pendente=true;
+  S.comandas[t.id]=t;S.alvo=t.id;
+  S.balcao=novoTicket('Balcão',0);lsSet(LS.balcao,S.balcao);lsSet(LS.comandasCache,S.comandas);
+  renderTicket();renderContagem();
+}
 function abrirParcial(){
-  const t=ticketAtual();if(S.alvo==='balcao'||!podeVender())return;let forma='pix';
-  const ov=modal(hd('Pagamento parcial · '+esc(t.nome))+`
+  let t=ticketAtual();if(!t||!(t.itens.length||t.pagamentos.length)||document.querySelector('.ov')||!podeVender())return;let forma='pix';
+  // A sincronização troca o objeto da comanda: usa sempre o atual.
+  const atual=()=>{t=(t.id&&S.comandas[t.id])||t;return t;};
+  const ov=modal(hd('Dividir pagamento · '+esc(t.nome))+`
     <div class="md-bd">
       <div class="big-valor"><div class="l">FALTA PAGAR</div><div class="v" id="ppFalta"></div></div>
       <div class="fld"><div class="seg" id="ppSeg"><button data-f="pix">Pix</button><button data-f="dinheiro">Dinheiro</button><button data-f="debito">Débito</button><button data-f="credito">Crédito</button></div></div>
       <div class="fld"><label>Valor recebido agora (R$)</label><input id="ppVal" type="text" inputmode="numeric" autocomplete="off" class="moeda" placeholder="0,00" autofocus /></div>
-      <div class="row" style="margin-top:-6px;margin-bottom:10px"><button class="tk-x" id="ppMetade">½ conta</button><button class="tk-x" id="ppTerco">⅓ conta</button></div>
+      <div class="row" style="margin-top:-6px;margin-bottom:10px"><button class="tk-x" data-parte="2">½ conta</button><button class="tk-x" data-parte="3">⅓ conta</button><button class="tk-x" data-parte="4">¼ conta</button><button class="tk-x" data-parte="1">Tudo que falta</button></div>
       <div class="pg-list" id="ppLista"></div>
     </div>
     <div class="md-ft"><button class="b-sec" onclick="fecharModalTopo()">Fechar</button><button class="b-ok" id="ppOk">Registrar ↵</button></div>`);
   const render=()=>{
-    const x=totais(t,forma);
+    const x=totais(atual(),forma);
     ov.querySelector('#ppFalta').textContent=fmt(x.restante);
     ov.querySelectorAll('#ppSeg button').forEach(b=>b.classList.toggle('on',b.dataset.f===forma));
     ov.querySelector('#ppLista').innerHTML=t.pagamentos.length?'<div style="font-size:11px;letter-spacing:.12em;color:var(--dim);font-weight:700">JÁ RECEBIDO</div>'+t.pagamentos.map((p,i)=>`<div class="pg"><span>${esc(NOMES_FORMA[p.forma]||p.forma)} · ${new Date(p.ts).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}</span><span><b>${fmt(p.valor)}</b><button data-rm="${i}">estornar</button></span></div>`).join(''):'';
@@ -1187,17 +1202,22 @@ function abrirParcial(){
         S.pagVer++;
         if(error){toast(msgErro(error),'red');return;}
       }
-      t.pagamentos.splice(t.pagamentos.indexOf(p),1);salvarTicket(t,{imediato:true});render();renderTicket();toast('Pagamento estornado');
+      atual();t.pagamentos=t.pagamentos.filter(q=>q!==p&&!(p.id&&q.id===p.id));salvarTicket(t,{imediato:true});render();renderTicket();toast('Pagamento estornado');
     });
   };
   ov.querySelectorAll('#ppSeg button').forEach(b=>b.onclick=()=>{forma=b.dataset.f;render();});
-  ov.querySelector('#ppMetade').onclick=()=>{setMoeda(ov.querySelector('#ppVal'),r2(totais(t,forma).restante/2));};
-  ov.querySelector('#ppTerco').onclick=()=>{setMoeda(ov.querySelector('#ppVal'),r2(totais(t,forma).restante/3));};
+  // Fração do TOTAL da conta (não do que falta), para as partes saírem iguais;
+  // a última leva os centavos do arredondamento.
+  ov.querySelectorAll('[data-parte]').forEach(b=>b.onclick=()=>{
+    const x=totais(atual(),forma);let v=r2(x.total/Number(b.dataset.parte));
+    if(v>x.restante-0.03)v=x.restante;
+    setMoeda(ov.querySelector('#ppVal'),v);
+  });
   const btn=ov.querySelector('#ppOk');
   btn.onclick=async()=>{
     if(btn.disabled)return;
     const v=r2(lerMoeda(ov.querySelector('#ppVal').value)||0);if(v<=0){toast('Informe o valor','red');return;}
-    const x=totais(t,forma);
+    const x=totais(atual(),forma);
     // Valor que quita a conta: em vez de travar, segue direto para a
     // finalização na mesma forma (fecha a comanda, gera o pedido e baixa o
     // estoque). No dinheiro, um valor maior vira o "recebido" e o troco é calculado.
@@ -1210,12 +1230,13 @@ function abrirParcial(){
       return;
     }
     btn.disabled=true;
+    if(t===S.balcao)balcaoViraComanda();
     if(S.salvando.has(t.id)||t._pendente){clearTimeout(S.salvando.get(t.id));await gravarComanda(t.id);}
     S.pagVer++;
     const {data,error}=await sb.rpc('pdv_pagamento_parcial',{p_operador:S.operador.id,p_comanda:t.id,p_forma:forma,p_valor:v});
     S.pagVer++;btn.disabled=false;
     if(error){toast(msgErro(error),'red');return;}
-    t.pagamentos.push({id:data.id,valor:v,forma,ts:Date.now()});salvarTicket(t,{imediato:true});
+    atual();if(!t.pagamentos.some(p=>p.id===data.id))t.pagamentos.push({id:data.id,valor:v,forma,ts:Date.now()});salvarTicket(t,{imediato:true});
     ov.querySelector('#ppVal').value='';render();renderTicket();toast(fmt(v)+' recebido no '+NOMES_FORMA[forma],'green');
   };
   render();
